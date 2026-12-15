@@ -8,6 +8,7 @@ Install [uv](https://docs.astral.sh/uv/), then run:
 uv sync
 uv run python --version
 uv run python -c "import pandas; print(pandas.__version__)"
+uv run python -c "import duckdb; print(duckdb.__version__)"
 ```
 
 `uv sync` creates a `.venv` using Python 3.11 and installs the project dependencies. If Python 3.11 is not installed, uv can install its managed Python version automatically.

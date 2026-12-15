@@ -4,5 +4,6 @@ version = "0.1.0"
 description = "Trade profit analysis"
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    "duckdb",
     "pandas",
 ]
