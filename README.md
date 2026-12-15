@@ -14,4 +14,4 @@ uv run python -c "import great_expectations as gx; print(gx.__version__)"
 uv run python examples/validate_trades.py
 ```
 
-`uv sync` creates a `.venv` using Python 3.11 and installs the project dependencies. If Python 3.11 is not installed, uv can install its managed Python version automatically.
+`uv sync` creates a `.venv` using Python 3.11 or later and installs the project dependencies. If a compatible Python version is not installed, uv can install its managed Python version automatically.
