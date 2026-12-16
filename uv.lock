@@ -1583,6 +1583,7 @@ dependencies = [
     { name = "great-expectations" },
     { name = "pandas" },
     { name = "pandera" },
+    { name = "pytest" },
     { name = "streamlit" },
 ]
 
@@ -1597,6 +1598,7 @@ requires-dist = [
     { name = "great-expectations", specifier = ">=1.25.0" },
     { name = "pandas" },
     { name = "pandera", specifier = ">=0.36.0" },
+    { name = "pytest", specifier = ">=9.2.0" },
     { name = "streamlit", specifier = ">=1.68.0" },
 ]
 

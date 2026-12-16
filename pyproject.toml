@@ -8,6 +8,7 @@ dependencies = [
     "great-expectations>=1.25.0",
     "pandas",
     "pandera>=0.36.0",
+    "pytest>=9.2.0",
     "streamlit>=1.68.0",
 ]
 
