@@ -1,83 +1,146 @@
-﻿# HarvestIQ Release 1.0 — System & Data Design Document
-**Client:** Kolar Fresh Agro Aggregators Pvt. Ltd., Kolar  
-**Delivery Partner:** LogicVeda Technologies  
-**Document Ref:** LV/DEL/BRD/2026-153 (Design Response)  
-**Date:** 18 December 2026  
+﻿# Design Document: HarvestIQ Release 1.0
+**Tomato Sourcing and Price Analytics for Kolar Fresh Agro Aggregators Pvt. Ltd.**
+
+| Field | Detail |
+| :--- | :--- |
+| **Document Ref** | LV/DEL/DD/2026-153 |
+| **BRD Reference** | LV/DEL/BRD/2026-153 (v1.0, dated 14 Dec 2026) |
+| **Version** | 1.0 (Submitted for Client Sign-off) |
+| **Date** | 19 December 2026 |
+| **Prepared By** | Data Science & Analytics Project Team |
+| **Reviewed By** | Shalini Gowda (Head of Operations, Kolar Fresh Agro Aggregators Pvt. Ltd.) |
 
 ---
 
-## 1. Purpose & Measurable Targets (BRD Section 10)
-This document defines the architecture, data cleaning rules, relational schema, validation checks, and dashboard design for **HarvestIQ Release 1.0** (December 2025 – November 2026).
+## 1. Purpose & Scope
+This document specifies the technical architecture, data standardization rules, validation gates, warehouse schema, metric definitions, and dashboard design for **HarvestIQ Release 1.0**.
+* **In Scope (BRD §5.1):** Automated ingestion and row-level reconciliation of all 12 monthly trade CSVs (`Dec 2025 – Nov 2026`, 6,173 raw rows), integration of public daily wholesale prices and arrivals for Tomato at Kolar and Chintamani APMCs, standardized unit/rate/rejection normalization, canonical DuckDB star-schema modeling, Streamlit dashboard (laptop & mobile), Data Quality Note, and Findings Report.
+* **Out of Scope (BRD §5.2):** Plastic crate deposit registers, per-truck variable freight invoices (flat rates per Business Rule 5 apply), and predictive forecasting (deferred to Release 2.0).
 
-| Expectation (BRD Sec. 10) | Measurable Engineering Target | Verification Method |
+---
+
+## 2. System Architecture & Technology Stack
+Aligned with LogicVeda Annexure A.1 and A.3, the entire pipeline rebuilds deterministically from raw files via **one command** (`uv run python -m pipeline.run`) without manual edits to raw inputs:
+
+1. **Raw Layer (`data/raw/` — Excluded from Git via `.gitignore`):**
+   * `data/raw/client/`: 12 immutable monthly CSVs (`KFA_trades_2025_12.csv` to `KFA_trades_2026_11.csv`).
+   * `data/raw/agmarknet/`: Immutable Agmarknet exports stamped with download date (`2026-12-16`).
+2. **Ingestion & Validation Layer (`pipeline/`):**
+   * **Python 3.11+ & pandas:** Drops PII (`PARTY_NAME`, `MOBILE`) immediately in memory, applies deterministic standardization rules, and logs row-level disposition (`LOADED`, `LOADED_WITH_CORRECTION`, `QUARANTINED`).
+   * **Pandera + Great Expectations (`pipeline/validate.py`):** Enforces column schemas, domain sets, positive quantities/rates, valid rejection bounds, and zero-PII security checks on every run; fails fast if any check fails (R3).
+   * **Clean Output (`data/clean/`):** Typed Parquet artifacts (`transactions_clean.parquet`, `quarantined_rows.parquet`, `reconciliation_log.parquet`, `agmarknet_clean.parquet`).
+3. **Analytical Warehouse (`data/warehouse.duckdb` & `sql/warehouse.sql`):**
+   * Documented SQL builds a normalized star schema over Parquet (R9).
+4. **Canonical Metrics Layer (`metrics/definitions.py` & `metrics/calculate.py`):**
+   * Single source of truth for all SQL KPI definitions (R10), shared by CLI verification and the dashboard.
+5. **Presentation Layer (`dashboard/app.py`):**
+   * Responsive Streamlit dashboard optimized for `< 3s` load time on laptops and mobile screens at the yard (§10).
+
+---
+
+## 3. Data Privacy & Reproducibility Controls
+* **PII Redaction (R11, Annexure A.4):** `PARTY_NAME` and `MOBILE` are dropped immediately upon reading raw CSVs. Automated validation (`validate_transactions`) explicitly raises a `SECURITY VIOLATION` if either column ever enters clean tables. Only `PARTY_CODE` appears in Parquet, DuckDB, logs, reports, and the dashboard.
+* **Determinism (Acceptance §12.5):** Running `uv run python -m pipeline.run` twice on a clean machine produces identical DuckDB tables and reconciliation counts.
+
+---
+
+## 4. Data Cleaning Rules & Verified 12-Month Reconciliation (BRD §8 & §11)
+Profiling and test-loading all 6,173 rows across the 12 monthly files verified the exact standardization rules below:
+
+| Column | Raw Observed Values | Standardization Rule |
 | :--- | :--- | :--- |
-| Dashboard load speed on laptop | **< 5.0 seconds** cold load; **< 1.5 seconds** filter interaction | Pre-aggregated Parquet/DuckDB views + `@st.cache_data` |
-| Mobile usability at Kolar yard | Responsive layout tested at **375px** (mobile) and **1280px** (laptop) | Single-column KPI cards & scrollable charts on narrow screens |
-| Daily price granularity | **100% of trading days** plotted at daily grain alongside monthly rollups | `dim_calendar` left-joined to daily trades & Agmarknet prices |
-| One-command reproducibility | Single CLI/Docker command rebuilds all tables & logs from raw inputs | `uv run python -m harvestiq.pipeline` / `docker run` |
-| Deterministic output (Acceptance #5) | Two consecutive runs on a clean machine produce **byte-identical row counts & metrics** | Automated `pytest` idempotency check |
+| **`TXN_NO` / Rows** | 6,173 raw rows (`49` exact duplicates, `13` conflicting duplicate `TXN_NO`s) | Exact duplicates, test rows (`TEST` in `TXN_NO`/`REMARKS`), and conflicting duplicate `TXN_NO`s are quarantined into `quarantined_rows.parquet` with reason codes (R4). |
+| **`TXN_DATE` & `PAY_DATE`** | Mixed date formats (`YYYY-MM-DD`, `DD-MM-YYYY`, `DD-Mon-YY`) | Parsed via explicit format cascade to ISO `DATE`. Unparseable dates quarantine the row. Null `PAY_DATE` (438 total; 83 on sales) retained as open/unpaid invoices (Rule 6). |
+| **`TYPE`** | `PUR` (1,704), `Buy` (1,702), `Purchase` (1,683); `SALE` (393), `Sale` (359), `Dispatch` (332) | Normalized to `PURCHASE` and `SALE`. |
+| **`VARIETY`** | `Nati`, `Desi`, `Local`, `NATI`; `1057`, `Arka Rakshak`, `HYBRID`, `Hy`, `Saaho`, `Hybrid` | `Nati`, `Desi`, `Local`, `NATI` $\rightarrow$ **`LOCAL`**. `1057`, `Arka Rakshak`, `Saaho`, `Hy`, `Hybrid`, `HYBRID` $\rightarrow$ **`HYBRID`** *(confirmed by client)*. |
+| **`GRADE`** | `1st`, `First`, `A`, `Export`; `2nd`, `Second`, `B`, `Medium`; `3rd`, `C`, `Gola`, `Sauce` | Mapped to **`GRADE_1`** (`1st`, `First`, `A`, `Export`), **`GRADE_2`** (`2nd`, `Second`, `B`, `Medium`), and **`GRADE_3`** (`3rd`, `C`, `Gola`, `Sauce`). |
+| **`QTY` & `UNIT`** | `Crates` (4,308), `Kg` (1,248), `Qtl` (617) | Converted to **`qty_kg`** (R5): `Kg` $\times 1$; `Crates` $\times 15$ (Rule 1); `Qtl` $\times 100$. |
+| **`RATE`** | Numeric values from `2.71` to `3,320.00` | Converted to **`rate_per_kg`** using Rule 2: `< 50` $\rightarrow \text{rate}/1$ (per kg); `50 to 1,000` $\rightarrow \text{rate}/15$ (per crate); `> 1,000` $\rightarrow \text{rate}/100$ (per quintal). |
+| **`MARKET`** | `Srinivaspur point`, `Kolar yard`, `Mulbagal point`, `Kolar`, `KOLAR`, `Kolar APMC`, `Chintamani`, `Hosur`, `Azadpur`, `Direct-MT`, plus `1,275` `NaN`s (all purchases) | Canonicalized (`Kolar`, `KOLAR`, `Kolar APMC` $\rightarrow$ `Kolar APMC`). Null `MARKET` rows on purchases tagged `UNSPECIFIED` collection point. |
+| **`REJECT_PCT` & `REMARKS`** | `0`, `2`, `5`, `5%`, `8 pct`, `10`, plus `1,553` `NaN`s (`801` rows note `"rejected 2 crates"` in `REMARKS`) | Stripped `%`/`pct` to decimal `reject_pct`. Where `REJECT_PCT` is blank and `REMARKS` specifies `"rejected X crates"`, converted `(X * 15 kg) / qty_kg` to decimal percentage and logged `REJECT_PARSED_FROM_REMARKS_CRATES`. |
+
+### Verified Monthly Reconciliation Table (BRD R2 & Acceptance §12.1)
+
+| Source File | Raw Rows | Loaded Clean | Loaded w/ Standardization | Quarantined (Duplicates) |
+| :--- | :---: | :---: | :---: | :---: |
+| `KFA_trades_2025_12.csv` | 402 | 0 | 398 | 4 |
+| `KFA_trades_2026_01.csv` | 393 | 0 | 387 | 6 |
+| `KFA_trades_2026_02.csv` | 392 | 0 | 386 | 6 |
+| `KFA_trades_2026_03.csv` | 377 | 0 | 371 | 6 |
+| `KFA_trades_2026_04.csv` | 414 | 0 | 409 | 5 |
+| `KFA_trades_2026_05.csv` | 530 | 0 | 526 | 4 |
+| `KFA_trades_2026_06.csv` | 616 | 0 | 612 | 4 |
+| `KFA_trades_2026_07.csv` | 674 | 0 | 665 | 9 |
+| `KFA_trades_2026_08.csv` | 621 | 0 | 615 | 6 |
+| `KFA_trades_2026_09.csv` | 671 | 0 | 666 | 5 |
+| `KFA_trades_2026_10.csv` | 575 | 0 | 572 | 3 |
+| `KFA_trades_2026_11.csv` | 508 | 0 | 504 | 4 |
+| **Total (12 Months)** | **6,173** | **0** | **6,111** | **62** |
 
 ---
 
-## 2. System Architecture & Tech Stack (Annexure A.1)
-* **Language & Packaging:** Python 3.11+ managed via `uv` (`pyproject.toml` + `uv.lock`).
-* **Processing & Validation:** `pandas` for ingestion/standardization; `pandera` for strict schema & rule enforcement (pipeline halts with a clear error message if a mandatory check fails — **R3**).
-* **Storage & Analytical Engine:** `DuckDB` querying columnar `Parquet` files (`data/processed/`), built from documented SQL (`sql/schema.sql`, `sql/metrics.sql` — **R9, R10**).
-* **Presentation:** `Streamlit` (`app/dashboard.py`).
-* **CI/CD & Containerization:** `GitHub Actions` running `pytest` on every Pull Request; `Dockerfile` for clean-machine execution (**Annexure A.1, A.5**).
+## 5. Public Market Data Integration (BRD §7.2 & Note LV/DEL/NOTE/2026-151)
+* **Source & Provenance (R7):** Official Agmarknet *Daily Price and Arrival Report* (`agmarknet.gov.in`) for Commodity **Tomato**, State **Karnataka**, Markets **Kolar APMC** (`agmarknet_kolar_tomato_2026-12-16.csv`) and **Chintamani APMC** (`agmarknet_chintamani_tomato_2026-12-16.xlsx`), downloaded **16 December 2026** for `01-12-2025` to `30-11-2026`.
+* **Unit Conversion (R8):** All wholesale prices (`Rs./Quintal`) divided by `100` to `Rs./kg`.
+* **Observed Coverage & Gaps (365-day calendar window):**
+  * **Kolar APMC:** `359` reporting days (`2025-12-01` to `2026-11-30`), `6` non-reporting days.
+  * **Chintamani APMC:** `215` reporting days (`2025-12-13` to `2026-11-30`), `150` non-reporting days.
+  * Missing days are never interpolated silently; exact gap dates are documented in the Data Quality Note.
 
 ---
 
-## 3. Raw Data Profiling Findings & Cleaning Rules (R1–R5, Section 8)
-Profiling `KFA_tomato_trades_Dec25_Nov26.zip` (12 monthly CSVs, **6,173 total rows**) identified the exact anomalies below. Raw files are read directly from the zip archive and **never edited by hand** (**R1, Annexure A.3**).
-
-### 3.1 Row Accounting & Quarantine Policy (R2, R4)
-Every row in the 6,173-row raw dataset is accounted for in `data/logs/reconciliation.json`:
-1. **Exact Duplicates (49 rows):** Set aside to `quarantine_rows.csv` with reason `EXACT_DUPLICATE`.
-2. **Test / Dummy Rows (10 rows):** Rows with `TEST`/`DUMMY`/`SAMPLE` markers (`KF10070`, `KF10129`, `KF10750`, `KF11874`, `KF12683`, `KF13576`, `KF14133`, `KF14306`, `KF13854`, `KF15797`) set aside with reason `TEST_ROW`.
-3. **Unplaceable Rates (Rule 2):** Any row with `RATE <= 0` or non-numeric `RATE` is listed and set aside (0 rows observed in profiling).
-4. **Clean Loaded Rows:** **6,114 valid trade rows** reconciled per month.
-
-### 3.2 Column Standardization Rules
-* **Dates (`TXN_DATE`, `PAY_DATE`):** Parse ISO (`YYYY-MM-DD`) first, followed by day-first formats (`DD-MMM-YY`, `DD/MM/YY`, `DD-MM-YYYY`). Null `PAY_DATE` (438 rows) is retained as `NULL` to indicate unpaid invoices (**Rule 6**).
-* **Transaction Type (`TYPE`):** `PUR`, `Buy`, `Purchase` -> `PURCHASE`; `SALE`, `Sale`, `Dispatch` -> `SALE`.
-* **Variety (`VARIETY`):** `Nati`, `NATI`, `Desi`, `Local` -> `LOCAL`; `Hybrid`, `HYBRID`, `Hy`, `Saaho`, `Arka Rakshak`, `1057` -> `HYBRID` *(subject to MK confirmation on Open Point #3)*.
-* **Grade (`GRADE`):**
-  * `1st`, `First`, `Export`, `A` -> `GRADE_1` (benchmarked against Kolar **Max** price — **Rule 3**).
-  * `2nd`, `Second`, `Medium`, `B` -> `GRADE_2` (benchmarked against Kolar **Modal** price — **Rule 3**).
-  * `3rd`, `Third`, `Gola`, `Sauce`, `C` -> `GRADE_3` (benchmarked against Kolar **Min** price — **Rule 3**).
-* **Quantity Standardization (`QTY`, `UNIT` -> `qty_kg`, Rule 1 & R5):** `Kg` * 1.0, `Crates` * 15.0, `Qtl` * 100.0.
-* **Rate Standardization (`RATE` -> `rate_per_kg`, Rule 2 & Acceptance #2):** `< 50` -> `/kg`; `50..1000` -> `/crate / 15.0`; `> 1000` -> `/qtl / 100.0`.
-* **Rejection Standardization (`REJECT_PCT` -> `rejection_pct`, R16 & Rule 4):** Strip `%`/`pct` text; treat blank/null on purchases as `0.0%` (logged in Data Quality Note), subject to MK confirmation on Open Point #1.
-* **Buyer & Market Normalization:** Consolidate buyer/market aliases (`Kolar`, `KOLAR`, `Kolar APMC` -> `Kolar APMC`).
+## 6. DuckDB Warehouse Schema (`sql/warehouse.sql` — R9)
+* **`fact_transactions`**: `txn_no` (PK), `source_file`, `txn_date`, `txn_type`, `party_code`, `collection_point`, `destination_market`, `variety`, `grade`, `qty_kg`, `rate_per_kg`, `gross_amount`, `reject_pct`, `good_qty_kg`, `rejected_qty_kg`, `freight_rate_kg`, `freight_cost`, `pay_date`, `days_to_pay`, `truck_no`, `row_status`, `correction_reasons`.
+* **`fact_market_prices`**: `price_date`, `market_name`, `variety` (composite PK), `min_price_kg`, `max_price_kg`, `modal_price_kg`, `arrivals_tonnes`, `source_file`.
+* **`dim_farmers`**: `party_code` (PK), `village` *(zero PII)*.
+* **`dim_buyers`**: `party_code` (PK), `buyer_channel`, `default_market`.
+* **`dim_collection_points`**: `collection_point` (PK).
+* **`dim_markets`**: `market_name` (PK), `agmarknet_name`, `freight_rate_per_kg`.
+* **`dim_calendar`**: `cal_date` (PK), `year`, `month`, `month_name`, `iso_week`, `day_of_week`, `is_kolar_glut_day` (`TRUE` for top 10% Kolar arrival days; `36` days identified).
+* **`audit_reconciliation`**: `source_file`, `raw_rows`, `loaded_clean`, `loaded_with_correction`, `quarantined`.
 
 ---
 
-## 4. PII Protection Policy (R11, Annexure A.4)
-* `PARTY_NAME` and `MOBILE` are **dropped during ingestion** and never written to Parquet, DuckDB, logs, or Git.
-* Existing `PARTY_CODE` values (`F1002`... for farmers; `K01`, `C01`, `H01`, `M01`, `D01`, `S01` for buyers) are preserved; missing `PARTY_CODE` rows (261 rows) receive a deterministic salted SHA-256 hash prefix (`ANON_XXXXXXXX`).
+## 7. Canonical Metric Definitions (`metrics/definitions.py` — R10 & R12–R18)
+1. **Daily Purchase Price vs. Kolar Benchmark (R12 & Rule 3):** Weighted average purchase `rate_per_kg` by date and grade vs. Kolar APMC `max_price_kg` (`GRADE_1`), `modal_price_kg` (`GRADE_2`), and `min_price_kg` (`GRADE_3`).
+2. **Modern Trade (`Direct-MT`) Benchmark (Client Answer #1):** Compare `Direct-MT` sale prices directly against **Kolar APMC maximum price** (`max_price_kg`).
+3. **Mixed-Grade Truck Split (Client Answer #3):** Split multi-grade truck sales proportionally by the **grade shares of that day's purchases at the same collection point**.
+4. **Average Sale Price by Buyer & Grade (R13):** $\sum(\text{gross\_amount}) / \sum(\text{qty\_kg})$ by `party_code` and `grade`.
+
+5. **Payment Delay Days (R14 & Rule 6):** `days_to_pay` for paid transactions; count and aging of `pay_date IS NULL` invoices.
+6. **Sourcing Volume & Rejection Rate % (R15 & R16):** $\sum(\text{qty\_kg})$ and $\sum(\text{rejected\_qty\_kg}) / \sum(\text{qty\_kg}) \times 100$ by collection point, month, and grade.
+7. **Net Margin per Kg Sold (R17, Rules 4 & 5):**
+   $$\text{Margin/kg sold} = \text{Avg Sale Price/kg} - \left(\frac{\text{Avg Purchase Cost/kg} - (\text{Reject \%} \times \text{Sauce Recovery/kg})}{1 - \text{Reject \%}}\right) - \text{Freight/kg}$$
+8. **Glut Days Analysis (R18):** Purchase rates vs. Kolar modal price on the `36` days where Kolar arrivals $\ge$ 90th percentile.
 
 ---
 
-## 5. Public Market Data Design (R6–R8, Annexure A.2)
-* **Source:** Daily wholesale tomato prices (`min`, `max`, `modal` in Rs/quintal) and arrivals for **Kolar** and **Chintamani** APMCs (1 Dec 2025 – 30 Nov 2026) from Agmarknet / CEDA Agri Market Data.
-* **Provenance Log:** Recorded in `data/logs/public_data_manifest.json` (source URL, download timestamp, SHA-256 checksum, market mapping, and missing holiday/strike dates — never silently forward-filled).
-* **Unit Conversion (R8):** `price_per_kg = price_per_quintal / 100.0`.
+## 8. Dashboard & Measurable Non-Functional Targets (BRD §7.6 & §10)
+* **4-Tab Responsive Streamlit App (`dashboard/app.py`):** (1) Buying vs. Kolar APMC Benchmark (with grade selector & glut-day filter), (2) Buyer Margins & Payment Delays, (3) Sourcing Volume & Rejection %, and (4) 12-Month Raw File Reconciliation.
+* **Measurable Targets:**
+  * Page render **< 3.0 seconds** on laptop (`@st.cache_data` over pre-built DuckDB tables).
+  * Responsive layout verified at **375×812 px** (CEO mobile view at yard) and **1440×900 px** (investor laptop).
+  * Automated test suite (`pytest`) covering unit conversions, PII blocking, reconciliation invariants, and canonical metrics.
 
 ---
 
-## 6. Clean Relational Schema & Metrics (R9, R10, R12–R18)
-* **DuckDB Tables (`sql/schema.sql`):** `dim_calendar`, `dim_markets`, `dim_collection_points`, `dim_farmers` (code only), `dim_buyers`, `fact_apmc_prices`, `fact_transactions`.
-* **Single-Source Metrics (`sql/metrics.sql`):**
-  * **R12:** Avg purchase price/kg by day & grade vs. Kolar benchmark (`max`/`modal`/`min`).
-  * **R13:** Avg sale price/kg by buyer & grade.
-  * **R14:** Payment delay days (`PAY_DATE - TXN_DATE`) & open aging for unpaid rows.
-  * **R15–R16:** Volume & weighted rejection % by collection point, month, and grade.
-  * **R17:** Margin per kg sold = `Sale Price/kg - ((Purchase Cost/kg - Rejection Rate * Sauce Factory Price/kg) / (1 - Rejection Rate)) - Freight/kg` (Delhi Rs 1.20, Hyderabad/Chennai Rs 0.70, Local Rs 0.15).
-  * **R18:** Glut days (`arrivals_qtl >= 90th percentile` at Kolar APMC) and purchase price vs. Kolar modal price on those dates.
+## 9. Client Clarifications & Decision Log (BRD §15 & Annexure A.5)
+Written responses received from Shalini Gowda on **16 December 2026** are incorporated into the requirements and schema:
+
+| # | Requirement / Open Point | Resolution / Adopted Assumption | Status | Reference |
+| :--- | :--- | :--- | :--- | :--- |
+| **1** | Modern Trade (`Direct-MT`) market benchmark | Compare `Direct-MT` sales directly against **Kolar APMC maximum price** (`max_price_kg`). | **Confirmed** | Decision Log `D-01` |
+| **2** | Cultivar mapping (`Saaho`, `Arka Rakshak`, `1057`) | Confirmed all three cultivars map to **`HYBRID`**; `Nati`, `Desi`, `Local` map to **`LOCAL`**. | **Confirmed** | Decision Log `D-02` |
+| **3** | Mixed-grade truck sales split | Split multi-grade truck sales proportionally by the **grade shares of that day's purchases at the same collection point**. | **Confirmed** | Decision Log `D-03` |
+| **4** | Remaining open items (rejection formatting, recovery credit, non-reporting days, unspecified yards) | Documented as explicit engineering assumptions in `docs/decision_log.md` (`D-04` through `D-09`) pending final UAT review. | **Logged** | `docs/decision_log.md` |
 
 ---
 
-## 7. Dashboard & Reports (R19–R21)
-* **Streamlit Dashboard (`app/dashboard.py`):** Executive KPI overview (mobile-first), Weekly Margin Sheet view matching `KolarFresh_report_formats.pdf`, Sourcing & Glut-Day analysis, and Buyer Payment Delays.
-* **Deliverables:** Findings Report (<= 6 pages, **R20**) and Data Quality Note (**R21**).
+## 10. Delivery Schedule (BRD §13)
+* **16 Dec:** BRD confirmed & initial client questions raised and answered.
+* **19 Dec:** Design Document submitted for written sign-off.
+* **22 Dec:** First working slice on test server (12 files reconciled + public prices joined).
+* **26 Dec:** Full 12-month clean DuckDB tables, Data Quality Note, and Findings Report.
+* **31 Dec:** All measures and Streamlit dashboard live on test address.
+* **5–11 Jan:** UAT & Client Walkthrough (5 unannounced investor scenarios).
+* **12 Jan:** Final Release 1.0 submission & demo video.

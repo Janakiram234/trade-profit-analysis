@@ -1,67 +1,255 @@
 import argparse
+import re
 from pathlib import Path
 
 import pandas as pd
 
-from pipeline.validate import validate_trades
+from pipeline.validate import validate_market_prices, validate_transactions
+
+CRATE_KG = 15.0
+QUINTAL_KG = 100.0
+
+TYPE_MAP = {
+    "PUR": "PURCHASE", "BUY": "PURCHASE", "PURCHASE": "PURCHASE",
+    "SALE": "SALE", "DISPATCH": "SALE",
+}
+VARIETY_MAP = {
+    "NATI": "LOCAL", "DESI": "LOCAL", "LOCAL": "LOCAL",
+    "1057": "HYBRID", "ARKA RAKSHAK": "HYBRID", "SAAHO": "HYBRID",
+    "HY": "HYBRID", "HYBRID": "HYBRID",
+}
+GRADE_MAP = {
+    "1ST": "GRADE_1", "FIRST": "GRADE_1", "A": "GRADE_1", "EXPORT": "GRADE_1",
+    "2ND": "GRADE_2", "SECOND": "GRADE_2", "B": "GRADE_2", "MEDIUM": "GRADE_2",
+    "3RD": "GRADE_3", "C": "GRADE_3", "GOLA": "GRADE_3", "SAUCE": "GRADE_3",
+}
+MARKET_MAP = {
+    "KOLAR": "Kolar APMC", "KOLAR APMC": "Kolar APMC",
+    "CHINTAMANI": "Chintamani APMC", "CHINTAMANI APMC": "Chintamani APMC",
+    "HOSUR": "Hosur", "AZADPUR": "Azadpur", "DIRECT-MT": "Direct-MT",
+    "SRINIVASPUR POINT": "Srinivaspur point", "KOLAR YARD": "Kolar yard",
+    "MULBAGAL POINT": "Mulbagal point",
+}
+FREIGHT_MAP = {
+    "Azadpur": 1.20, "Delhi": 1.20, "Hyderabad": 0.70, "Chennai": 0.70,
+    "Kolar APMC": 0.15, "Chintamani APMC": 0.15, "Hosur": 0.15, "Direct-MT": 0.15,
+}
 
 
-REQUIRED_COLUMNS = {"trade_id", "quantity", "price", "profit"}
-OUTPUT_COLUMNS = ["trade_id", "symbol", "trade_date", "quantity", "price", "profit"]
+def parse_mixed_date(val) -> pd.Timestamp | None:
+    if pd.isna(val) or str(val).strip() == "":
+        return None
+    s = str(val).strip()
+    m_ydm = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", s)
+    if m_ydm:
+        y, p1, p2 = int(m_ydm.group(1)), int(m_ydm.group(2)), int(m_ydm.group(3))
+        if p1 > 12:
+            return pd.Timestamp(year=y, month=p2, day=p1)
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d-%b-%y", "%d/%m/%Y", "%Y/%m/%d"):
+        try:
+            return pd.to_datetime(s, format=fmt)
+        except ValueError:
+            continue
+    return pd.to_datetime(s, dayfirst=True, errors="coerce")
 
 
-def normalize_trades(trades: pd.DataFrame) -> pd.DataFrame:
-    missing = REQUIRED_COLUMNS - set(trades.columns)
-    if missing:
-        raise ValueError(f"Input is missing required columns: {', '.join(sorted(missing))}")
-
-    normalized = trades.copy()
-    if "symbol" not in normalized:
-        normalized["symbol"] = "UNKNOWN"
-    normalized["symbol"] = normalized["symbol"].fillna("UNKNOWN").astype(str)
-
-    if "trade_date" not in normalized:
-        normalized["trade_date"] = None
-    else:
-        parsed_dates = pd.to_datetime(normalized["trade_date"], errors="raise")
-        normalized["trade_date"] = parsed_dates.dt.date
-
-    trade_ids = normalized["trade_id"].astype("string").str.strip()
-    if trade_ids.isna().any() or trade_ids.eq("").any():
-        raise ValueError("trade_id values must be present and non-empty")
-    normalized["trade_id"] = trade_ids.astype(str)
-    for column in ("quantity", "price", "profit"):
-        normalized[column] = pd.to_numeric(normalized[column], errors="raise")
-
-    normalized = normalized[OUTPUT_COLUMNS]
-    return validate_trades(normalized)
+def parse_agmarknet_date(val) -> pd.Timestamp | None:
+    if pd.isna(val) or str(val).strip() == "":
+        return None
+    s = str(val).strip()
+    m_iso = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", s)
+    if m_iso:
+        y, d, m = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        return pd.Timestamp(year=y, month=m, day=d)
+    return pd.to_datetime(s, format="%d-%m-%Y", errors="coerce")
 
 
-def read_trades(path: Path) -> pd.DataFrame:
-    if path.suffix.lower() == ".csv":
-        return pd.read_csv(path)
-    if path.suffix.lower() in {".parquet", ".pq"}:
-        return pd.read_parquet(path)
-    raise ValueError(f"Unsupported input format: {path.suffix or '(no extension)'}")
+def convert_rate_to_kg(rate: float) -> tuple[float | None, str | None]:
+    if pd.isna(rate) or rate <= 0:
+        return None, "INVALID_NON_POSITIVE_RATE"
+    if rate < 50:
+        return round(rate, 4), None
+    if 50 <= rate <= 1000:
+        return round(rate / CRATE_KG, 4), "RATE_CONVERTED_PER_CRATE"
+    if rate > 1000:
+        return round(rate / QUINTAL_KG, 4), "RATE_CONVERTED_PER_QUINTAL"
+    return None, "RATE_OUT_OF_RULE_2"
 
 
-def ingest_file(input_path: Path, output_path: Path) -> pd.DataFrame:
-    if not input_path.is_file():
-        raise FileNotFoundError(f"Trade input file not found: {input_path}")
-    trades = normalize_trades(read_trades(input_path))
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    trades.to_parquet(output_path, index=False)
-    return trades
+def parse_rejection(reject_val, remarks_val, qty_kg: float) -> tuple[float, str | None]:
+    if pd.notna(reject_val) and str(reject_val).strip() != "":
+        cleaned = re.sub(r"(?i)(pct|%)", "", str(reject_val)).strip()
+        num = float(cleaned)
+        return round(num / 100.0, 4), ("REJECT_SUFFIX_STRIPPED" if cleaned != str(reject_val).strip() else None)
+    if pd.notna(remarks_val):
+        m = re.search(r"rejected\s+(\d+(?:\.\d+)?)\s*crates?", str(remarks_val), re.IGNORECASE)
+        if m and qty_kg > 0:
+            rej_kg = float(m.group(1)) * CRATE_KG
+            return round(min(rej_kg / qty_kg, 1.0), 4), "REJECT_PARSED_FROM_REMARKS_CRATES"
+    return 0.0, None
+
+def ingest_client_files(raw_dir: Path, clean_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    csv_files = sorted(raw_dir.glob("KFA_trades_*.csv"))
+    if not csv_files:
+        raise FileNotFoundError(f"No KFA_trades_*.csv files found in {raw_dir}")
+
+    raw_frames = list()
+    for f in csv_files:
+        df = pd.read_csv(f)
+        df = df.drop(columns=[c for c in ("PARTY_NAME", "MOBILE") if c in df.columns])
+        df["_source_file"] = f.name
+        raw_frames.append(df)
+
+    combined = pd.concat(raw_frames, ignore_index=True)
+    data_cols = [c for c in combined.columns if c != "_source_file"]
+    quarantined_rows, clean_rows = list(), list()
+    exact_dup_mask = combined.duplicated(subset=data_cols, keep="first")
+    test_mask = (
+        combined["TXN_NO"].astype(str).str.contains("TEST", case=False, na=False)
+        | combined["REMARKS"].astype(str).str.contains(r"\btest\b", case=False, na=False)
+    )
+    seen_txn_nos = set()
+
+    for idx, row in combined.iterrows():
+        reasons = list()
+        txn_no = str(row["TXN_NO"]).strip() if pd.notna(row["TXN_NO"]) else ""
+        src_file = row["_source_file"]
+        if exact_dup_mask.loc[idx]:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "EXACT_DUPLICATE"})
+            continue
+        if test_mask.loc[idx]:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "TEST_ROW"})
+            continue
+        if not txn_no or txn_no in seen_txn_nos:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "CONFLICTING_DUPLICATE_TXN_NO"})
+            continue
+        txn_dt = parse_mixed_date(row["TXN_DATE"])
+        if pd.isna(txn_dt):
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "UNPARSEABLE_TXN_DATE"})
+            continue
+        txn_type = TYPE_MAP.get(str(row["TYPE"]).strip().upper() if pd.notna(row["TYPE"]) else "")
+        if not txn_type:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "UNKNOWN_TYPE"})
+            continue
+        if str(row["TYPE"]).strip().upper() not in {"PURCHASE", "SALE"}:
+            reasons.append("TYPE_NORMALIZED")
+        variety = VARIETY_MAP.get(str(row["VARIETY"]).strip().upper() if pd.notna(row["VARIETY"]) else "")
+        if not variety:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "UNKNOWN_VARIETY"})
+            continue
+        if str(row["VARIETY"]).strip().upper() not in {"LOCAL", "HYBRID"}:
+            reasons.append("VARIETY_MAPPED")
+        grade = GRADE_MAP.get(str(row["GRADE"]).strip().upper() if pd.notna(row["GRADE"]) else "")
+        if not grade:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "UNKNOWN_GRADE"})
+            continue
+        reasons.append("GRADE_MAPPED")
+        qty = float(row["QTY"]) if pd.notna(row["QTY"]) else 0.0
+        unit = str(row["UNIT"]).strip().upper() if pd.notna(row["UNIT"]) else ""
+        if qty <= 0 or unit not in {"KG", "CRATES", "QTL"}:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "INVALID_QTY_UNIT"})
+            continue
+        qty_kg = qty * CRATE_KG if unit == "CRATES" else (qty * QUINTAL_KG if unit == "QTL" else qty)
+        if unit != "KG":
+            reasons.append(f"QTY_{unit}_TO_KG")
+        rate_per_kg, rate_note = convert_rate_to_kg(float(row["RATE"]) if pd.notna(row["RATE"]) else -1.0)
+        if rate_per_kg is None:
+            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": rate_note})
+            continue
+        if rate_note:
+            reasons.append(rate_note)
+        raw_mkt = str(row["MARKET"]).strip().upper() if pd.notna(row["MARKET"]) else ""
+        canon_mkt = MARKET_MAP.get(raw_mkt, raw_mkt if raw_mkt else None)
+        collection_point = (canon_mkt or "UNSPECIFIED") if txn_type == "PURCHASE" else None
+        destination_market = (canon_mkt or "UNSPECIFIED") if txn_type == "SALE" else None
+        freight_rate = 0.0 if txn_type == "PURCHASE" else FREIGHT_MAP.get(destination_market, 0.15)
+        reject_pct, rej_note = parse_rejection(row.get("REJECT_PCT"), row.get("REMARKS"), qty_kg)
+        if rej_note:
+            reasons.append(rej_note)
+        rejected_qty_kg = round(qty_kg * reject_pct, 4)
+        good_qty_kg = round(qty_kg - rejected_qty_kg, 4)
+        gross_amount = round(float(row["AMOUNT"]), 2) if pd.notna(row["AMOUNT"]) else round(qty_kg * rate_per_kg, 2)
+        pay_dt = parse_mixed_date(row.get("PAY_DATE"))
+        seen_txn_nos.add(txn_no)
+        clean_rows.append({
+            "txn_no": txn_no, "source_file": src_file, "txn_date": txn_dt.date(), "txn_type": txn_type,
+            "party_code": str(row["PARTY_CODE"]).strip(),
+            "village": str(row["VILLAGE"]).strip() if pd.notna(row.get("VILLAGE")) else None,
+            "collection_point": collection_point, "destination_market": destination_market,
+            "variety": variety, "grade": grade, "qty_kg": round(qty_kg, 4), "rate_per_kg": rate_per_kg,
+            "gross_amount": gross_amount, "reject_pct": reject_pct, "good_qty_kg": good_qty_kg,
+            "rejected_qty_kg": rejected_qty_kg, "freight_rate_kg": freight_rate,
+            "freight_cost": round(qty_kg * freight_rate, 2),
+            "pay_date": pay_dt.date() if pd.notna(pay_dt) else None,
+            "days_to_pay": float((pay_dt - txn_dt).days) if pd.notna(pay_dt) else None,
+            "truck_no": str(row["TRUCK_NO"]).strip() if pd.notna(row.get("TRUCK_NO")) else None,
+            "row_status": "LOADED_WITH_CORRECTION" if reasons else "LOADED",
+            "correction_reasons": "; ".join(reasons) if reasons else None,
+        })
+
+    clean_df = validate_transactions(pd.DataFrame(clean_rows))
+    quarantine_df = pd.DataFrame(quarantined_rows, columns=["txn_no", "source_file", "reason"])
+    recon_records = list()
+    for f in csv_files:
+        fname = f.name
+        raw_cnt = len(combined[combined["_source_file"] == fname])
+        f_clean = clean_df[clean_df["source_file"] == fname]
+        lc = int((f_clean["row_status"] == "LOADED").sum())
+        lcorr = int((f_clean["row_status"] == "LOADED_WITH_CORRECTION").sum())
+        qc = int((quarantine_df["source_file"] == fname).sum())
+        assert raw_cnt == lc + lcorr + qc
+        recon_records.append({"source_file": fname, "raw_rows": raw_cnt, "loaded_clean": lc, "loaded_with_correction": lcorr, "quarantined": qc})
+    recon_df = pd.DataFrame(recon_records)
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    clean_df.to_parquet(clean_dir / "transactions_clean.parquet", index=False)
+    quarantine_df.to_parquet(clean_dir / "quarantined_rows.parquet", index=False)
+    recon_df.to_parquet(clean_dir / "reconciliation_log.parquet", index=False)
+    return clean_df, quarantine_df, recon_df
+
+
+def ingest_agmarknet_files(agmarknet_dir: Path, clean_dir: Path) -> pd.DataFrame:
+    files = [f for f in sorted(agmarknet_dir.glob("*")) if f.is_file() and f.suffix.lower() in {".csv", ".xlsx"}]
+    if not files:
+        raise FileNotFoundError(f"No Agmarknet files found in {agmarknet_dir}")
+    frames = list()
+    for f in files:
+        df = pd.read_excel(f, skiprows=1) if f.read_bytes()[:4].startswith(b"PK") else pd.read_csv(f, skiprows=1)
+        df["_source_file"] = f.name
+        frames.append(df)
+    raw = pd.concat(frames, ignore_index=True)
+    raw = raw[raw["Market"].isin(["Kolar APMC", "Chintamani APMC"])].copy()
+    for col in ("Min Price", "Max Price", "Modal Price", "Arrival Quantity"):
+        raw[col] = pd.to_numeric(raw[col].astype(str).str.replace(",", "", regex=False), errors="coerce")
+    raw["price_date"] = raw["Arrival Date"].apply(parse_agmarknet_date)
+    raw = raw.dropna(subset=["price_date", "Min Price", "Max Price", "Modal Price"])
+    out = pd.DataFrame({
+        "price_date": raw["price_date"].dt.date,
+        "market_name": raw["Market"].astype(str).str.strip(),
+        "variety": raw["Grade"].fillna(raw["Variety"]).astype(str).str.strip(),
+        "min_price_kg": (raw["Min Price"] / QUINTAL_KG).round(4),
+        "max_price_kg": (raw["Max Price"] / QUINTAL_KG).round(4),
+        "modal_price_kg": (raw["Modal Price"] / QUINTAL_KG).round(4),
+        "arrivals_tonnes": raw["Arrival Quantity"].fillna(0.0).round(2),
+        "source_file": raw["_source_file"],
+    }).drop_duplicates(subset=["price_date", "market_name", "variety"], keep="first")
+    validated = validate_market_prices(out)
+    clean_dir.mkdir(parents=True, exist_ok=True)
+    validated.to_parquet(clean_dir / "agmarknet_clean.parquet", index=False)
+    return validated
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Validate and clean trade data.")
-    parser.add_argument("--input", type=Path, default=Path("data/raw/trades.csv"))
-    parser.add_argument("--output", type=Path, default=Path("data/clean/trades.parquet"))
+    parser = argparse.ArgumentParser(description="Ingest and validate HarvestIQ data.")
+    parser.add_argument("--client-dir", type=Path, default=Path("data/raw/client"))
+    parser.add_argument("--agmarknet-dir", type=Path, default=Path("data/raw/agmarknet"))
+    parser.add_argument("--clean-dir", type=Path, default=Path("data/clean"))
     args = parser.parse_args()
-    trades = ingest_file(args.input, args.output)
-    print(f"Validated and wrote {len(trades)} trades to {args.output}")
+    txns, quar, recon = ingest_client_files(args.client_dir, args.clean_dir)
+    mkt = ingest_agmarknet_files(args.agmarknet_dir, args.clean_dir)
+    print(f"Loaded {len(txns)} clean transactions ({len(quar)} quarantined) across {len(recon)} files.")
+    print(f"Loaded {len(mkt)} daily Agmarknet rows.")
 
 
 if __name__ == "__main__":
     main()
+

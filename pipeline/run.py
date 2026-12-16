@@ -1,27 +1,27 @@
 import argparse
 from pathlib import Path
 
-from metrics.calculate import calculate_metrics
-from pipeline.ingest import ingest_file
+from pipeline.ingest import ingest_agmarknet_files, ingest_client_files
 from pipeline.load_warehouse import load_warehouse
 
 
 def run_pipeline(
-    input_path: Path, clean_path: Path, database_path: Path
-) -> dict[str, int | float]:
-    ingest_file(input_path, clean_path)
-    load_warehouse(clean_path, database_path)
-    return calculate_metrics(database_path)
+    client_dir: Path, agmarknet_dir: Path, clean_dir: Path, database_path: Path
+) -> dict[str, int]:
+    ingest_client_files(client_dir, clean_dir)
+    ingest_agmarknet_files(agmarknet_dir, clean_dir)
+    return load_warehouse(clean_dir, database_path)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the full trade analysis pipeline.")
-    parser.add_argument("--input", type=Path, default=Path("data/raw/trades.csv"))
-    parser.add_argument("--clean", type=Path, default=Path("data/clean/trades.parquet"))
+    parser = argparse.ArgumentParser(description="Rebuild HarvestIQ warehouse from raw files.")
+    parser.add_argument("--client-dir", type=Path, default=Path("data/raw/client"))
+    parser.add_argument("--agmarknet-dir", type=Path, default=Path("data/raw/agmarknet"))
+    parser.add_argument("--clean-dir", type=Path, default=Path("data/clean"))
     parser.add_argument("--database", type=Path, default=Path("data/warehouse.duckdb"))
     args = parser.parse_args()
-    for name, value in run_pipeline(args.input, args.clean, args.database).items():
-        print(f"{name}: {value}")
+    counts = run_pipeline(args.client_dir, args.agmarknet_dir, args.clean_dir, args.database)
+    print(f"Pipeline succeeded: {counts}")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "duckdb",
     "great-expectations>=1.25.0",
+    "openpyxl>=3.1.5",
     "pandas",
     "pandera>=0.36.0",
     "pytest>=9.2.0",
@@ -15,4 +16,9 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    "ignore:`result_format` configured at the Validator-level will not be persisted:UserWarning",
 ]
