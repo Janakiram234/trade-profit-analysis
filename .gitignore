@@ -1,3 +1,17 @@
 .venv/
 __pycache__/
 *.py[cod]
+
+# Client & public raw data (NEVER commit farmer PII)
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet
+.pytest_cache/
+
+# Client & public raw data (NEVER commit farmer PII)
+data/
+*.duckdb
+*.duckdb.wal
+*.parquet
+.pytest_cache/
