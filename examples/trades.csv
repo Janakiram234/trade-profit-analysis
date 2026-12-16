@@ -1,0 +1,4 @@
+trade_id,symbol,trade_date,quantity,price,profit
+T-001,ACME,2026-01-05,10,125.50,42.50
+T-002,ACME,2026-01-06,5,80.25,-12.00
+T-003,XYZ,2026-01-07,3,200.00,18.75

@@ -1,17 +1,15 @@
-.venv/
-__pycache__/
+﻿__pycache__/
 *.py[cod]
-
-# Client & public raw data (NEVER commit farmer PII)
-data/
-*.duckdb
-*.duckdb.wal
-*.parquet
+.venv/
 .pytest_cache/
 
 # Client & public raw data (NEVER commit farmer PII)
-data/
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+data/clean/*
+!data/clean/.gitkeep
+data/logs/*
 *.duckdb
 *.duckdb.wal
 *.parquet
-.pytest_cache/
