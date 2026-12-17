@@ -52,11 +52,11 @@ Profiling and test-loading all 6,173 rows across the 12 monthly files verified t
 | **`TXN_NO` / Rows** | 6,173 raw rows (`49` exact duplicates, `13` conflicting duplicate `TXN_NO`s) | Exact duplicates, test rows (`TEST` in `TXN_NO`/`REMARKS`), and conflicting duplicate `TXN_NO`s are quarantined into `quarantined_rows.parquet` with reason codes (R4). |
 | **`TXN_DATE` & `PAY_DATE`** | Mixed date formats (`YYYY-MM-DD`, `DD-MM-YYYY`, `DD-Mon-YY`) | Parsed via explicit format cascade to ISO `DATE`. Unparseable dates quarantine the row. Null `PAY_DATE` (438 total; 83 on sales) retained as open/unpaid invoices (Rule 6). |
 | **`TYPE`** | `PUR` (1,704), `Buy` (1,702), `Purchase` (1,683); `SALE` (393), `Sale` (359), `Dispatch` (332) | Normalized to `PURCHASE` and `SALE`. |
-| **`VARIETY`** | `Nati`, `Desi`, `Local`, `NATI`; `1057`, `Arka Rakshak`, `HYBRID`, `Hy`, `Saaho`, `Hybrid` | `Nati`, `Desi`, `Local`, `NATI` $\rightarrow$ **`LOCAL`**. `1057`, `Arka Rakshak`, `Saaho`, `Hy`, `Hybrid`, `HYBRID` $\rightarrow$ **`HYBRID`** *(confirmed by client)*. |
+| **`VARIETY`** | `Nati`, `Desi`, `Local`, `NATI`; `1057`, `Arka Rakshak`, `HYBRID`, `Hy`, `Saaho`, `Hybrid` | `Nati`, `Desi`, `Local`, `NATI` -> **`LOCAL`**. `1057`, `Arka Rakshak`, `Saaho`, `Hy`, `Hybrid`, `HYBRID` -> **`HYBRID`** *(confirmed by client)*. |
 | **`GRADE`** | `1st`, `First`, `A`, `Export`; `2nd`, `Second`, `B`, `Medium`; `3rd`, `C`, `Gola`, `Sauce` | Mapped to **`GRADE_1`** (`1st`, `First`, `A`, `Export`), **`GRADE_2`** (`2nd`, `Second`, `B`, `Medium`), and **`GRADE_3`** (`3rd`, `C`, `Gola`, `Sauce`). |
-| **`QTY` & `UNIT`** | `Crates` (4,308), `Kg` (1,248), `Qtl` (617) | Converted to **`qty_kg`** (R5): `Kg` $\times 1$; `Crates` $\times 15$ (Rule 1); `Qtl` $\times 100$. |
-| **`RATE`** | Numeric values from `2.71` to `3,320.00` | Converted to **`rate_per_kg`** using Rule 2: `< 50` $\rightarrow \text{rate}/1$ (per kg); `50 to 1,000` $\rightarrow \text{rate}/15$ (per crate); `> 1,000` $\rightarrow \text{rate}/100$ (per quintal). |
-| **`MARKET`** | `Srinivaspur point`, `Kolar yard`, `Mulbagal point`, `Kolar`, `KOLAR`, `Kolar APMC`, `Chintamani`, `Hosur`, `Azadpur`, `Direct-MT`, plus `1,275` `NaN`s (all purchases) | Canonicalized (`Kolar`, `KOLAR`, `Kolar APMC` $\rightarrow$ `Kolar APMC`). Null `MARKET` rows on purchases tagged `UNSPECIFIED` collection point. |
+| **`QTY` & `UNIT`** | `Crates` (4,308), `Kg` (1,248), `Qtl` (617) | Converted to **`qty_kg`** (R5): `Kg` x 1; `Crates` x 15 (Rule 1); `Qtl` x 100. |
+| **`RATE`** | Numeric values from `2.71` to `3,320.00` | Converted to **`rate_per_kg`** using Rule 2: `< 50` -> `rate / 1` (per kg); `50 to 1,000` -> `rate / 15` (per crate); `> 1,000` -> `rate / 100` (per quintal). |
+| **`MARKET`** | `Srinivaspur point`, `Kolar yard`, `Mulbagal point`, `Kolar`, `KOLAR`, `Kolar APMC`, `Chintamani`, `Hosur`, `Azadpur`, `Direct-MT`, plus `1,275` `NaN`s (all purchases) | Canonicalized (`Kolar`, `KOLAR`, `Kolar APMC` -> `Kolar APMC`). Null `MARKET` rows on purchases tagged `UNSPECIFIED` collection point. |
 | **`REJECT_PCT` & `REMARKS`** | `0`, `2`, `5`, `5%`, `8 pct`, `10`, plus `1,553` `NaN`s (`801` rows note `"rejected 2 crates"` in `REMARKS`) | Stripped `%`/`pct` to decimal `reject_pct`. Where `REJECT_PCT` is blank and `REMARKS` specifies `"rejected X crates"`, converted `(X * 15 kg) / qty_kg` to decimal percentage and logged `REJECT_PARSED_FROM_REMARKS_CRATES`. |
 
 ### Verified Monthly Reconciliation Table (BRD R2 & Acceptance §12.1)
@@ -105,13 +105,11 @@ Profiling and test-loading all 6,173 rows across the 12 monthly files verified t
 1. **Daily Purchase Price vs. Kolar Benchmark (R12 & Rule 3):** Weighted average purchase `rate_per_kg` by date and grade vs. Kolar APMC `max_price_kg` (`GRADE_1`), `modal_price_kg` (`GRADE_2`), and `min_price_kg` (`GRADE_3`).
 2. **Modern Trade (`Direct-MT`) Benchmark (Client Answer #1):** Compare `Direct-MT` sale prices directly against **Kolar APMC maximum price** (`max_price_kg`).
 3. **Mixed-Grade Truck Split (Client Answer #3):** Split multi-grade truck sales proportionally by the **grade shares of that day's purchases at the same collection point**.
-4. **Average Sale Price by Buyer & Grade (R13):** $\sum(\text{gross\_amount}) / \sum(\text{qty\_kg})$ by `party_code` and `grade`.
-
+4. **Average Sale Price by Buyer & Grade (R13):** `SUM(gross_amount) / SUM(qty_kg)` by `party_code` and `grade`.
 5. **Payment Delay Days (R14 & Rule 6):** `days_to_pay` for paid transactions; count and aging of `pay_date IS NULL` invoices.
-6. **Sourcing Volume & Rejection Rate % (R15 & R16):** $\sum(\text{qty\_kg})$ and $\sum(\text{rejected\_qty\_kg}) / \sum(\text{qty\_kg}) \times 100$ by collection point, month, and grade.
-7. **Net Margin per Kg Sold (R17, Rules 4 & 5):**
-   $$\text{Margin/kg sold} = \text{Avg Sale Price/kg} - \left(\frac{\text{Avg Purchase Cost/kg} - (\text{Reject \%} \times \text{Sauce Recovery/kg})}{1 - \text{Reject \%}}\right) - \text{Freight/kg}$$
-8. **Glut Days Analysis (R18):** Purchase rates vs. Kolar modal price on the `36` days where Kolar arrivals $\ge$ 90th percentile.
+6. **Sourcing Volume & Rejection Rate % (R15 & R16):** `SUM(qty_kg)` and `SUM(rejected_qty_kg) / SUM(qty_kg) * 100` by collection point, month, and grade.
+7. **Net Margin per Kg Sold (R17, Rules 4 & 5):** `Avg Sale Price/kg - ((Avg Purchase Cost/kg - (Reject % * Sauce Recovery/kg)) / (1 - Reject %)) - Freight/kg`.
+8. **Glut Days Analysis (R18):** Purchase rates vs. Kolar modal price on the `36` days where Kolar arrivals >= 90th percentile.
 
 ---
 
@@ -119,7 +117,7 @@ Profiling and test-loading all 6,173 rows across the 12 monthly files verified t
 * **4-Tab Responsive Streamlit App (`dashboard/app.py`):** (1) Buying vs. Kolar APMC Benchmark (with grade selector & glut-day filter), (2) Buyer Margins & Payment Delays, (3) Sourcing Volume & Rejection %, and (4) 12-Month Raw File Reconciliation.
 * **Measurable Targets:**
   * Page render **< 3.0 seconds** on laptop (`@st.cache_data` over pre-built DuckDB tables).
-  * Responsive layout verified at **375×812 px** (CEO mobile view at yard) and **1440×900 px** (investor laptop).
+  * Responsive layout verified at **375x812 px** (CEO mobile view at yard) and **1440x900 px** (investor laptop).
   * Automated test suite (`pytest`) covering unit conversions, PII blocking, reconciliation invariants, and canonical metrics.
 
 ---
@@ -136,7 +134,20 @@ Written responses received from Shalini Gowda on **16 December 2026** are incorp
 
 ---
 
-## 10. Delivery Schedule (BRD §13)
+## 10. Risks & Mitigations
+
+| Risk ID | Risk Description | Impact | Mitigation |
+| :--- | :--- | :---: | :--- |
+| **RK-01** | **Non-reporting days in Agmarknet data** (`6` days missing in Kolar APMC; `150` days missing in Chintamani APMC, including `1–12 Dec 2025`). | Medium | Never interpolate silently (BRD R7). Log exact missing dates in Data Quality Note and leave benchmark joins null on non-reporting days. |
+| **RK-02** | **Ambiguous rejection entries** (`1,553` blank `REJECT_PCT` rows; `801` crate-based notes in `REMARKS`). | High | Parse `"rejected X crates"` at `15 kg/crate` (`D-05`), treat `0–10` numbers as percentages (`D-04`), and verify with Yard Supervisor during UAT. |
+| **RK-03** | **Unspecified collection points (`1,275` purchase rows) & missing buyer codes (`38` sale rows)** in manual spreadsheets. | Medium | Retain all rows tagged `UNSPECIFIED` rather than dropping or guessing, and surface data-hygiene counts to Operations/Finance. |
+| **RK-04** | **Mixed-grade truck sales allocation** when multiple grades ship on one truck. | Medium | Allocate proportionally using same-day purchase grade shares at the collection point (`D-03`) and reconcile weekly totals by hand with Finance (Acceptance §12.3). |
+| **RK-05** | **Accidental PII exposure** (`PARTY_NAME`, `MOBILE`) in logs, Git, or Streamlit. | High | Drop PII immediately on CSV read, exclude `data/raw/` via `.gitignore`, and enforce an automated `SECURITY VIOLATION` check in `pipeline/validate.py`. |
+| **RK-06** | **Dashboard latency on mobile devices at the yard** (`< 5s` target, BRD §10). | Low | Pre-aggregate in DuckDB over Parquet and cache queries with `@st.cache_data` (verified `< 3s` render). |
+
+---
+
+## 11. Delivery Schedule (BRD §13)
 * **16 Dec:** BRD confirmed & initial client questions raised and answered.
 * **19 Dec:** Design Document submitted for written sign-off.
 * **22 Dec:** First working slice on test server (12 files reconciled + public prices joined).
