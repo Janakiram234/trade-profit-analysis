@@ -78,15 +78,22 @@ def convert_rate_to_kg(rate: float) -> tuple[float | None, str | None]:
 
 def parse_rejection(reject_val, remarks_val, qty_kg: float) -> tuple[float, str | None]:
     if pd.notna(reject_val) and str(reject_val).strip() != "":
-        cleaned = re.sub(r"(?i)(pct|%)", "", str(reject_val)).strip()
+        raw_str = str(reject_val).strip()
+        cleaned = re.sub(r"(?i)(pct|%)", "", raw_str).strip()
         num = float(cleaned)
-        return round(num / 100.0, 4), ("REJECT_SUFFIX_STRIPPED" if cleaned != str(reject_val).strip() else None)
+        if num <= 15.0:
+            note = "REJECT_SUFFIX_STRIPPED" if cleaned != raw_str else None
+            return round(num / 100.0, 4), note
+        if qty_kg > 0:
+            rej_kg = num * CRATE_KG
+            return round(min(rej_kg / qty_kg, 1.0), 4), "REJECT_GT15_CONVERTED_FROM_CRATES"
     if pd.notna(remarks_val):
         m = re.search(r"rejected\s+(\d+(?:\.\d+)?)\s*crates?", str(remarks_val), re.IGNORECASE)
         if m and qty_kg > 0:
             rej_kg = float(m.group(1)) * CRATE_KG
             return round(min(rej_kg / qty_kg, 1.0), 4), "REJECT_PARSED_FROM_REMARKS_CRATES"
     return 0.0, None
+
 
 def ingest_client_files(raw_dir: Path, clean_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     csv_files = sorted(raw_dir.glob("KFA_trades_*.csv"))
@@ -252,4 +259,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

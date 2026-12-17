@@ -55,7 +55,7 @@ Profiling and test-loading all 6,173 rows across the 12 monthly files verified t
 | **`VARIETY`** | `Nati`, `Desi`, `Local`, `NATI`; `1057`, `Arka Rakshak`, `HYBRID`, `Hy`, `Saaho`, `Hybrid` | `Nati`, `Desi`, `Local`, `NATI` -> **`LOCAL`**. `1057`, `Arka Rakshak`, `Saaho`, `Hy`, `Hybrid`, `HYBRID` -> **`HYBRID`** *(confirmed by client)*. |
 | **`GRADE`** | `1st`, `First`, `A`, `Export`; `2nd`, `Second`, `B`, `Medium`; `3rd`, `C`, `Gola`, `Sauce` | Mapped to **`GRADE_1`** (`1st`, `First`, `A`, `Export`), **`GRADE_2`** (`2nd`, `Second`, `B`, `Medium`), and **`GRADE_3`** (`3rd`, `C`, `Gola`, `Sauce`). |
 | **`QTY` & `UNIT`** | `Crates` (4,308), `Kg` (1,248), `Qtl` (617) | Converted to **`qty_kg`** (R5): `Kg` x 1; `Crates` x 15 (Rule 1); `Qtl` x 100. |
-| **`RATE`** | Numeric values from `2.71` to `3,320.00` | Converted to **`rate_per_kg`** using Rule 2: `< 50` -> `rate / 1` (per kg); `50 to 1,000` -> `rate / 15` (per crate); `> 1,000` -> `rate / 100` (per quintal). |
+| **`RATE` & Agmarknet Prices** | Client `RATE` (`2.71` to `3,320.00`); Agmarknet wholesale quotes (`Rs./Quintal`) | **Client Purchase & Sale Rates (Rule 2):** `< 50` -> `rate / 1` (per kg); `50 to 1,000` -> `rate / 15` (per crate); `> 1,000` -> `rate / 100` (per quintal). No rate is treated as per kg unless `< 50`. **Agmarknet Prices (R8):** Always divided by `100` (`Rs./Quintal / 100`) to `Rs./kg`. |
 | **`MARKET`** | `Srinivaspur point`, `Kolar yard`, `Mulbagal point`, `Kolar`, `KOLAR`, `Kolar APMC`, `Chintamani`, `Hosur`, `Azadpur`, `Direct-MT`, plus `1,275` `NaN`s (all purchases) | Canonicalized (`Kolar`, `KOLAR`, `Kolar APMC` -> `Kolar APMC`). Null `MARKET` rows on purchases tagged `UNSPECIFIED` collection point. |
 | **`REJECT_PCT` & `REMARKS`** | `0`, `2`, `5`, `5%`, `8 pct`, `10`, plus `1,553` `NaN`s (`801` rows note `"rejected 2 crates"` in `REMARKS`) | Stripped `%`/`pct` to decimal `reject_pct`. Where `REJECT_PCT` is blank and `REMARKS` specifies `"rejected X crates"`, converted `(X * 15 kg) / qty_kg` to decimal percentage and logged `REJECT_PARSED_FROM_REMARKS_CRATES`. |
 
@@ -155,3 +155,4 @@ Written responses received from Shalini Gowda on **16 December 2026** are incorp
 * **31 Dec:** All measures and Streamlit dashboard live on test address.
 * **5–11 Jan:** UAT & Client Walkthrough (5 unannounced investor scenarios).
 * **12 Jan:** Final Release 1.0 submission & demo video.
+

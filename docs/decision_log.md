@@ -1,17 +1,16 @@
 ﻿# Decision Log: HarvestIQ Release 1.0
 **Project:** Tomato Sourcing and Price Analytics — Kolar Fresh Agro Aggregators Pvt. Ltd.  
-**BRD Reference:** LV/DEL/BRD/2026-153 (Annexure A.5 & Client Reply dated 16 Dec 2026)  
+**BRD Reference:** LV/DEL/BRD/2026-153 (Annexure A.5 & Client Replies dated 16–17 Dec 2026)  
 
 ---
 
-| ID | Date | Topic / Question | Decision / Assumption Adopted | Status | Source / Authority |
+| ID | Date | Owner | Topic / Question | Decision / Assumption Adopted | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **D-01** | 16 Dec 2026 | Modern Trade (`Direct-MT`) market benchmark | Benchmark `Direct-MT` sales against **Kolar APMC maximum price** (`max_price_kg`). | **Confirmed** | Client reply (#1) |
-| **D-02** | 16 Dec 2026 | Cultivar names (`Saaho`, `Arka Rakshak`, `1057`) | Map `Saaho`, `Arka Rakshak`, and `1057` to **`HYBRID`**; map `Nati`, `Desi`, `Local` to **`LOCAL`**. | **Confirmed** | Client reply (#2) |
-| **D-03** | 16 Dec 2026 | Mixed-grade truck sales split | When a truck carries mixed grades, split sales proportionally by the **grade shares of that day's purchases at the same collection point** (fallback to overall daily purchase grade shares if collection point is unspecified). | **Confirmed** | Client reply (#3) |
-| **D-04** | 16 Dec 2026 | Numeric `REJECT_PCT` values without `%` (`0`, `2`, `5`, `10`) | Treat plain numeric values in `0–10` as percentages (`0.00` to `0.10`), since no value in the 12 files exceeds 10. | **Assumed** | Client reply (#4) |
-| **D-05** | 16 Dec 2026 | Crate-based rejection in `REMARKS` (`"rejected X crates"`) | Where `REJECT_PCT` is blank and `REMARKS` notes `"rejected X crates"`, compute `(X * 15 kg) / qty_kg` as decimal rejection percentage. | **Assumed** | Client reply (#5) |
-| **D-06** | 16 Dec 2026 | Agmarknet variety benchmark selection | Benchmark against Kolar APMC daily `max_price_kg` (`GRADE_1` & `Direct-MT`), `modal_price_kg` (`GRADE_2`), and `min_price_kg` (`GRADE_3`) per Business Rule 3. | **Assumed** | Client reply (#6) |
-| **D-07** | 16 Dec 2026 | Sauce-factory rejection recovery credit (Business Rule 4) | Compute per-kg recovery credit from actual `Hosur` processing sales (`SUM(gross_amount) / SUM(qty_kg)` on `destination_market = 'Hosur'`). | **Assumed** | Client reply (#7) |
-| **D-08** | 16 Dec 2026 | Missing Agmarknet trading days (holidays/non-reporting) | Log exact missing dates (`6` days Kolar, `150` days Chintamani) without silent interpolation; leave benchmark joins null on non-reporting days. | **Assumed** | BRD R7 & Note §3.5 |
-| **D-09** | 16 Dec 2026 | Unspecified collection points (`1,275` purchase rows) | Retain all `1,275` rows and tag `collection_point = 'UNSPECIFIED'` rather than imputing a yard. | **Assumed** | BRD R2 |
+| **D-01** | 16 Dec 2026 | Shalini Gowda (Confirmed) / Jyothi Aiswarya | Modern Trade (`Direct-MT`) market benchmark | Benchmark `Direct-MT` sales against **Kolar APMC maximum price** (`max_price_kg`). | **Confirmed** |
+| **D-02** | 16 Dec 2026 | Manjunath K & Shalini Gowda / Jyothi Aiswarya | Cultivar names (`Saaho`, `Arka Rakshak`, `1057`) | Map `Saaho`, `Arka Rakshak`, and `1057` to **`HYBRID`**; map `Nati`, `Desi`, `Local` to **`LOCAL`**. | **Confirmed** |
+| **D-03** | 16 Dec 2026 | Prakash Rao & Shalini Gowda / Jyothi Aiswarya | Mixed-grade truck sales split | Split multi-grade truck sales proportionally by the **grade shares of that day's purchases at the same collection point**. | **Confirmed** |
+| **D-04** | 17 Dec 2026 | Manjunath K & Shalini Gowda / Jyothi Aiswarya | `REJECT_PCT` threshold (`<= 15` vs `> 15`) | Rejection values `<= 15` are read as **percent** (`value / 100`); values `> 15` (and `"rejected X crates"` in `REMARKS`) are read as **crates** at `15 kg/crate`. | **Confirmed** |
+| **D-05** | 17 Dec 2026 | Jyothi Aiswarya (Data Team) | Rate unit rules by rate type | Convert rates explicitly by source: Kolar/collection-point purchases and `Direct-MT` sales (`< 50` per kg `/1`; `50–1,000` per crate `/15`; `> 1,000` per quintal `/100`); Agmarknet wholesale quotes (`Rs./Quintal / 100`). | **Confirmed** |
+| **D-06** | 17 Dec 2026 | Prakash Rao (Finance) / Jyothi Aiswarya | Destination freight rates (`Rs 0.15`, `0.70`, `1.20/kg`) | Use flat destination freight rates stated in **BRD §11 Business Rule 5** (`Rs 0.15/kg` Kolar/Chintamani/Hosur/Direct-MT; `Rs 0.70/kg` Hyderabad/Chennai; `Rs 1.20/kg` Delhi/Azadpur). | **From BRD Rule 5** |
+| **D-07** | 17 Dec 2026 | Prakash Rao (Finance) / Jyothi Aiswarya | Sauce-factory rejection recovery credit (`Rs 14.78/kg`) | Open assumption: compute recovery credit per kg from actual `Hosur` processing sales (`SUM(gross_amount) / SUM(qty_kg) = Rs 14.78/kg`), kept open until Finance confirms a fixed Rs/kg credit if preferred. | **Open Assumption** |
+| **D-08** | 17 Dec 2026 | Jyothi Aiswarya (Data Team) | Missing Agmarknet trading days & unspecified yards | Log exact missing Agmarknet days (`6` Kolar, `150` Chintamani) without silent interpolation; tag null purchase yards `UNSPECIFIED`. | **Open Assumption** |
