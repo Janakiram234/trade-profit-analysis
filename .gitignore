@@ -13,3 +13,5 @@ data/logs/*
 *.duckdb
 *.duckdb.wal
 *.parquet
+
+data/raw/
