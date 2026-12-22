@@ -32,3 +32,16 @@ Input data must contain `trade_id`, `quantity`, `price`, and `profit`. `symbol` 
 - `.github/workflows/ci.yml`: CI on Python 3.11, 3.12, and 3.13
 
 Run the dashboard after loading data with `make dashboard`.
+
+## KFA row reconciliation
+
+Place `KFA_trades_*.csv` files in `data/raw/client/` and run `make reconcile`.
+This creates `data/kfa_reconciliation.duckdb` with `raw_trades`, `loaded_trades`,
+`set_aside`, and `correction_log` tables. The command prints the initial blank
+status count and reconciled counts for `loaded`, `loaded with correction`, and
+`set aside`.
+
+The local CSVs and DuckDB contain client transaction data and are excluded from
+Git. Do not commit or publish them. Rows with amount differences are held aside
+for accounting-rule/source confirmation; the script does not change their
+amounts.
