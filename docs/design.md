@@ -1,6 +1,120 @@
 ﻿# Design Document: HarvestIQ Release 1.0
 **Tomato Sourcing and Price Analytics for Kolar Fresh Agro Aggregators Pvt. Ltd.**
 
+## Standard Quantity Unit
+
+**Standard unit: Kilograms (kg)**
+
+All client transaction quantities are standardized
+to kilograms in accordance with BRD R5 and
+Section 11, Business Rule 1.
+
+| Source Unit | Conversion to kg |
+| :--- | :--- |
+| Kg | Quantity × 1 |
+| Crates | Quantity × 15 |
+| Qtl (Quintal) | Quantity × 100 |
+
+The raw dataset contains 6,173 transactions:
+
+- Crates: 4,308 records
+- Kg: 1,248 records
+- Qtl: 617 records
+
+All transaction quantity fields in the clean
+dataset use kilograms:
+
+- `qty_kg`: Total transaction quantity
+- `good_qty_kg`: Accepted quantity
+- `rejected_qty_kg`: Rejected quantity
+
+Original quantities and units remain unchanged
+in the raw CSV files.
+
+Missing, non-numeric, non-finite, zero or negative
+quantities and unsupported units must be
+quarantined with a predefined reason code.
+
+References: BRD R3, R4, R5 and Section 11,
+Business Rule 1.
+
+
+## Farmer Identifier Standardisation and Privacy
+
+**Standard farmer identifier: Existing farmer code
+in the format F followed by one or more digits.**
+
+In accordance with BRD R9, R11 and Annexure A.4,
+farmers are represented only by their codes in
+clean analytical data and the warehouse farmer
+dimension.
+
+### Identifier Standardisation
+
+- Preserve existing valid farmer codes.
+- Remove leading and trailing whitespace.
+- Convert farmer codes to uppercase.
+- Validate codes against the pattern F[0-9]+.
+- Record FARMER_CODE_NORMALIZED when a code
+  requires formatting correction.
+- Quarantine missing farmer codes using
+  MISSING_FARMER_CODE.
+- Quarantine invalid farmer codes using
+  INVALID_FARMER_CODE.
+- Do not generate or guess farmer identities.
+
+Missing-code quarantine is the current implementation
+policy, pending team and client confirmation.
+
+### Personal Data Protection
+
+- Original client CSV files remain unchanged
+  in the ignored raw data directory.
+- Farmer names, mobile numbers, villages,
+  addresses and other identified personal
+  columns are removed from analytical data.
+- Raw reconciliation staging is temporary
+  and is not persisted as a database table.
+- Reconciliation outputs retain only explicitly
+  selected fields.
+- Free-text remarks are excluded from persisted
+  reconciliation and clean transaction outputs.
+- Validation checks reject forbidden personal
+  columns and invalid purchase farmer codes.
+- The warehouse dim_farmers table contains
+  party_code only.
+- Legitimate market and collection point
+  information is retained for business analysis.
+
+### Implementation Components
+
+| Component | Responsibility |
+| :--- | :--- |
+| pipeline/farmer_privacy.py | Identifier standardisation and privacy validation |
+| pipeline/quantity_standardisation.py | Quantity conversion to kilograms |
+| pipeline/ingest.py | Apply standardisation during ingestion |
+| pipeline/validate.py | Enforce clean data privacy requirements |
+| pipeline/reconcile_statuses.py | Privacy-safe reconciliation and correction tracking |
+| pipeline/load_warehouse.py | Validate inputs before warehouse loading |
+| sql/warehouse.sql | Code-only farmer dimension |
+
+### Verification Results
+
+| Metric | Result |
+| :--- | ---: |
+| Raw transaction records | 6173 |
+| Raw purchase records | 5089 |
+| Original unique farmer codes | 420 |
+| Accepted purchase records | 4818 |
+| Correct farmer assignments | 4818 |
+| Unique accepted farmer codes | 420 |
+| Missing farmer codes quarantined | 221 |
+| Invented farmer codes | 0 |
+| Invalid accepted farmer codes | 0 |
+
+References: BRD R9, R11 and Annexure A.4.
+
+
 | Field | Detail |
 | :--- | :--- |
 | **Document Ref** | LV/DEL/DD/2026-153 |
@@ -26,8 +140,8 @@ Aligned with LogicVeda Annexure A.1 and A.3, the entire pipeline rebuilds determ
    * `data/raw/client/`: 12 immutable monthly CSVs (`KFA_trades_2025_12.csv` to `KFA_trades_2026_11.csv`).
    * `data/raw/agmarknet/`: Immutable Agmarknet exports stamped with download date (`2026-12-16`).
 2. **Ingestion & Validation Layer (`pipeline/`):**
-   * **Python 3.11+ & pandas:** Drops PII (`PARTY_NAME`, `MOBILE`) immediately in memory, applies deterministic standardization rules, and logs row-level disposition (`LOADED`, `LOADED_WITH_CORRECTION`, `QUARANTINED`).
-   * **Pandera + Great Expectations (`pipeline/validate.py`):** Enforces column schemas, domain sets, positive quantities/rates, valid rejection bounds, and zero-PII security checks on every run; fails fast if any check fails (R3).
+   * **Python 3.11+ & pandas:** Removes forbidden personal columns from ingestion data in memory, standardises transaction quantities to kilograms, validates farmer identifiers, and applies deterministic standardisation rules. Records row-level disposition using `LOADED`, `LOADED_WITH_CORRECTION`, and `QUARANTINED`.
+   * **Pandera + Great Expectations (`pipeline/validate.py`):** Enforces column schemas, domain sets, positive quantities/rates, valid rejection bounds, and automated privacy checks on every run; fails fast if any check fails (R3).
    * **Clean Output (`data/clean/`):** Typed Parquet artifacts (`transactions_clean.parquet`, `quarantined_rows.parquet`, `reconciliation_log.parquet`, `agmarknet_clean.parquet`).
 3. **Analytical Warehouse (`data/warehouse.duckdb` & `sql/warehouse.sql`):**
    * Documented SQL builds a normalized star schema over Parquet (R9).
@@ -39,7 +153,7 @@ Aligned with LogicVeda Annexure A.1 and A.3, the entire pipeline rebuilds determ
 ---
 
 ## 3. Data Privacy & Reproducibility Controls
-* **PII Redaction (R11, Annexure A.4):** `PARTY_NAME` and `MOBILE` are dropped immediately upon reading raw CSVs. Automated validation (`validate_transactions`) explicitly raises a `SECURITY VIOLATION` if either column ever enters clean tables. Only `PARTY_CODE` appears in Parquet, DuckDB, logs, reports, and the dashboard.
+* **PII Redaction (R9, R11, Annexure A.4):** Farmer names, mobile numbers, villages, addresses, and other identified personal columns are removed from analytical data. Farmer identifiers are standardised and validated using existing codes. Automated privacy validation raises a `SECURITY VIOLATION` when forbidden personal columns or invalid purchase farmer identifiers are detected. Reconciliation uses temporary raw staging and persists only selected output fields. Farmers are represented by codes in clean data, warehouse tables, reports, and dashboards.
 * **Determinism (Acceptance §12.5):** Running `uv run python -m pipeline.run` twice on a clean machine produces identical DuckDB tables and reconciliation counts.
 
 ---
@@ -77,6 +191,36 @@ Profiling and test-loading all 6,173 rows across the 12 monthly files verified t
 | `KFA_trades_2026_11.csv` | 508 | 0 | 504 | 4 |
 | **Total (12 Months)** | **6,173** | **0** | **6,111** | **62** |
 
+> **Week 2 verification update (25 December 2026):**
+> The table above represents the previous ingestion
+> baseline before the farmer identifier privacy changes.
+> Updated verification results are provided below.
+
+| Metric | Updated ingestion result |
+| :--- | ---: |
+| Raw records | 6173 |
+| Loaded without correction | 0 |
+| Loaded with correction | 5890 |
+| Total accepted records | 5890 |
+| Quarantined records | 283 |
+| Missing farmer code quarantines | 221 |
+| Exact duplicate quarantines | 49 |
+| Conflicting transaction identifier quarantines | 13 |
+
+All 6173 raw records are accounted for.
+
+All accepted records currently receive a correction
+status because the existing ingestion implementation
+records GRADE_MAPPED for every accepted transaction.
+
+The separate reconciliation pipeline produced
+2313 accepted records and 3860 set-aside records.
+Its acceptance rules differ from the ingestion
+pipeline and require team-level reconciliation.
+
+These two results must not be treated as equivalent
+or combined into a single acceptance count.
+
 ---
 
 ## 5. Public Market Data Integration (BRD §7.2 & Note LV/DEL/NOTE/2026-151)
@@ -92,7 +236,7 @@ Profiling and test-loading all 6,173 rows across the 12 monthly files verified t
 ## 6. DuckDB Warehouse Schema (`sql/warehouse.sql` — R9)
 * **`fact_transactions`**: `txn_no` (PK), `source_file`, `txn_date`, `txn_type`, `party_code`, `collection_point`, `destination_market`, `variety`, `grade`, `qty_kg`, `rate_per_kg`, `gross_amount`, `reject_pct`, `good_qty_kg`, `rejected_qty_kg`, `freight_rate_kg`, `freight_cost`, `pay_date`, `days_to_pay`, `truck_no`, `row_status`, `correction_reasons`.
 * **`fact_market_prices`**: `price_date`, `market_name`, `variety` (composite PK), `min_price_kg`, `max_price_kg`, `modal_price_kg`, `arrivals_tonnes`, `source_file`.
-* **`dim_farmers`**: `party_code` (PK), `village` *(zero PII)*.
+* **`dim_farmers`**: `party_code` (PK). Contains existing farmer codes only, in accordance with BRD R9 and R11.
 * **`dim_buyers`**: `party_code` (PK), `buyer_channel`, `default_market`.
 * **`dim_collection_points`**: `collection_point` (PK).
 * **`dim_markets`**: `market_name` (PK), `agmarknet_name`, `freight_rate_per_kg`.
@@ -142,7 +286,7 @@ Written responses received from Shalini Gowda on **16 December 2026** are incorp
 | **RK-02** | **Ambiguous rejection entries** (`1,553` blank `REJECT_PCT` rows; `801` crate-based notes in `REMARKS`). | High | Parse `"rejected X crates"` at `15 kg/crate` (`D-05`), treat `0–10` numbers as percentages (`D-04`), and verify with Yard Supervisor during UAT. |
 | **RK-03** | **Unspecified collection points (`1,275` purchase rows) & missing buyer codes (`38` sale rows)** in manual spreadsheets. | Medium | Retain all rows tagged `UNSPECIFIED` rather than dropping or guessing, and surface data-hygiene counts to Operations/Finance. |
 | **RK-04** | **Mixed-grade truck sales allocation** when multiple grades ship on one truck. | Medium | Allocate proportionally using same-day purchase grade shares at the collection point (`D-03`) and reconcile weekly totals by hand with Finance (Acceptance §12.3). |
-| **RK-05** | **Accidental PII exposure** (`PARTY_NAME`, `MOBILE`) in logs, Git, or Streamlit. | High | Drop PII immediately on CSV read, exclude `data/raw/` via `.gitignore`, and enforce an automated `SECURITY VIOLATION` check in `pipeline/validate.py`. |
+| **RK-05** | **Accidental PII exposure** in logs, Git, analytical outputs, or Streamlit. | High | Remove forbidden personal columns, validate farmer codes, use temporary raw reconciliation staging, exclude raw and generated data through `.gitignore`, enforce automated privacy checks, and perform contextual personal data leakage audits. |
 | **RK-06** | **Dashboard latency on mobile devices at the yard** (`< 5s` target, BRD §10). | Low | Pre-aggregate in DuckDB over Parquet and cache queries with `@st.cache_data` (verified `< 3s` render). |
 
 ---

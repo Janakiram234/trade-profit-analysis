@@ -4,10 +4,17 @@ from pathlib import Path
 
 import pandas as pd
 
-from pipeline.validate import validate_market_prices, validate_transactions
+from pipeline.farmer_privacy import (
+    remove_personal_columns,
+    standardise_farmer_code,
+)
 
-CRATE_KG = 15.0
-QUINTAL_KG = 100.0
+from pipeline.quantity_standardisation import (
+    CRATE_KG,
+    QUINTAL_KG,
+    standardise_quantity,
+)
+from pipeline.validate import validate_market_prices, validate_transactions
 
 TYPE_MAP = {
     "PUR": "PURCHASE", "BUY": "PURCHASE", "PURCHASE": "PURCHASE",
@@ -103,7 +110,11 @@ def ingest_client_files(raw_dir: Path, clean_dir: Path) -> tuple[pd.DataFrame, p
     raw_frames = list()
     for f in csv_files:
         df = pd.read_csv(f)
-        df = df.drop(columns=[c for c in ("PARTY_NAME", "MOBILE") if c in df.columns])
+
+        # Remove personal information before further processing.
+        # BRD R9, R11 and Annexure A.4.
+        df = remove_personal_columns(df)
+
         df["_source_file"] = f.name
         raw_frames.append(df)
 
@@ -140,6 +151,29 @@ def ingest_client_files(raw_dir: Path, clean_dir: Path) -> tuple[pd.DataFrame, p
             continue
         if str(row["TYPE"]).strip().upper() not in {"PURCHASE", "SALE"}:
             reasons.append("TYPE_NORMALIZED")
+        # Standardise farmer identifiers (BRD R9 and R11).
+        raw_party_code = row["PARTY_CODE"]
+
+        if txn_type == "PURCHASE":
+            try:
+                party_code, farmer_note = (
+                    standardise_farmer_code(raw_party_code)
+                )
+
+            except ValueError as error:
+                quarantined_rows.append({
+                    "txn_no": txn_no,
+                    "source_file": src_file,
+                    "reason": str(error),
+                })
+                continue
+
+            if farmer_note:
+                reasons.append(farmer_note)
+
+        else:
+            # Preserve existing buyer identifier handling.
+            party_code = str(raw_party_code).strip()
         variety = VARIETY_MAP.get(str(row["VARIETY"]).strip().upper() if pd.notna(row["VARIETY"]) else "")
         if not variety:
             quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "UNKNOWN_VARIETY"})
@@ -151,14 +185,22 @@ def ingest_client_files(raw_dir: Path, clean_dir: Path) -> tuple[pd.DataFrame, p
             quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "UNKNOWN_GRADE"})
             continue
         reasons.append("GRADE_MAPPED")
-        qty = float(row["QTY"]) if pd.notna(row["QTY"]) else 0.0
-        unit = str(row["UNIT"]).strip().upper() if pd.notna(row["UNIT"]) else ""
-        if qty <= 0 or unit not in {"KG", "CRATES", "QTL"}:
-            quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": "INVALID_QTY_UNIT"})
+        # Standardise transaction quantity to kg (BRD R5).
+        try:
+            qty_kg, qty_note = standardise_quantity(
+                row["QTY"],
+                row["UNIT"],
+            )
+        except ValueError:
+            quarantined_rows.append({
+                "txn_no": txn_no,
+                "source_file": src_file,
+                "reason": "INVALID_QTY_UNIT",
+            })
             continue
-        qty_kg = qty * CRATE_KG if unit == "CRATES" else (qty * QUINTAL_KG if unit == "QTL" else qty)
-        if unit != "KG":
-            reasons.append(f"QTY_{unit}_TO_KG")
+
+        if qty_note:
+            reasons.append(qty_note)
         rate_per_kg, rate_note = convert_rate_to_kg(float(row["RATE"]) if pd.notna(row["RATE"]) else -1.0)
         if rate_per_kg is None:
             quarantined_rows.append({"txn_no": txn_no, "source_file": src_file, "reason": rate_note})
@@ -180,8 +222,7 @@ def ingest_client_files(raw_dir: Path, clean_dir: Path) -> tuple[pd.DataFrame, p
         seen_txn_nos.add(txn_no)
         clean_rows.append({
             "txn_no": txn_no, "source_file": src_file, "txn_date": txn_dt.date(), "txn_type": txn_type,
-            "party_code": str(row["PARTY_CODE"]).strip(),
-            "village": str(row["VILLAGE"]).strip() if pd.notna(row.get("VILLAGE")) else None,
+            "party_code": party_code,
             "collection_point": collection_point, "destination_market": destination_market,
             "variety": variety, "grade": grade, "qty_kg": round(qty_kg, 4), "rate_per_kg": rate_per_kg,
             "gross_amount": gross_amount, "reject_pct": reject_pct, "good_qty_kg": good_qty_kg,

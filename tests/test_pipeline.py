@@ -31,7 +31,6 @@ def test_pii_columns_are_blocked():
                 "txn_type": "PURCHASE",
                 "party_code": "F001",
                 "PARTY_NAME": "Ramesh",
-                "village": "Kolar",
                 "collection_point": "Kolar yard",
                 "destination_market": None,
                 "variety": "LOCAL",
@@ -155,3 +154,26 @@ def test_end_to_end_reconciliation_and_metrics(tmp_path):
     assert kpis["purchase_volume_kg"] == 150.0
     assert kpis["sale_volume_kg"] == 150.0
     assert kpis["avg_buyer_payment_delay_days"] == 5.0
+
+    # Verify personal columns are absent from clean data.
+    forbidden_columns = {
+        "party_name",
+        "mobile",
+        "village",
+        "address",
+        "remarks",
+    }
+
+    assert forbidden_columns.isdisjoint(
+        {column.casefold() for column in txns.columns}
+    )
+
+    # Verify farmer identifiers contain valid codes only.
+    farmer_codes = txns.loc[
+        txns["txn_type"] == "PURCHASE",
+        "party_code",
+    ]
+
+    assert farmer_codes.str.fullmatch(
+        r"F[0-9]+"
+    ).all()

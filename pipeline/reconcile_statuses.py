@@ -5,6 +5,7 @@ from pathlib import Path
 import duckdb
 
 from pipeline.ingest import GRADE_MAP, TYPE_MAP, VARIETY_MAP
+from pipeline.farmer_privacy import standardise_farmer_code
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATE_FORMATS = [
@@ -54,12 +55,14 @@ def reconcile_files(input_dir: Path, database_path: Path) -> dict[str, int]:
     database_path.parent.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect(str(database_path))
     try:
+        # Prevent temporary staging data from spilling to disk.
+        con.execute("SET temp_directory = ''")
         for table in ("set_aside", "correction_log", "loaded_trades", "raw_trades"):
             con.execute(f"DROP TABLE IF EXISTS {table}")
 
         con.execute(
             """
-            CREATE TABLE raw_trades AS
+            CREATE TEMP TABLE raw_trades AS
             SELECT row_number() OVER () AS raw_row_id, *
             FROM read_csv(?, header=true, all_varchar=true, union_by_name=true, filename=true)
             """,
@@ -103,7 +106,8 @@ def reconcile_files(input_dir: Path, database_path: Path) -> dict[str, int]:
                     concat_ws(
                         '; ',
                         CASE WHEN d.TXN_NO IS NOT NULL THEN
-                            'TXN_NO ' || r.TXN_NO || ' occurs ' || d.occurrences
+                            'Duplicate transaction identifier occurs '
+                            || d.occurrences
                             || ' times; hold all matching rows for duplicate review'
                         END,
                         CASE WHEN regexp_matches(
@@ -115,6 +119,15 @@ def reconcile_files(input_dir: Path, database_path: Path) -> dict[str, int]:
                         END,
                         CASE WHEN nullif(trim(r.PARTY_CODE), '') IS NULL THEN
                             'PARTY_CODE is blank; party identity cannot be matched reliably'
+                        END,
+                        CASE WHEN upper(trim(r.TYPE))
+                                IN ('PUR', 'BUY', 'PURCHASE')
+                                AND nullif(trim(r.PARTY_CODE), '') IS NOT NULL
+                                AND NOT regexp_full_match(
+                                upper(trim(r.PARTY_CODE)),
+                                'F[0-9]+'
+                                )
+                            THEN 'INVALID_FARMER_CODE'
                         END,
                         CASE WHEN try_strptime(r.TXN_DATE, {date_formats}) IS NULL THEN
                             'TXN_DATE is blank or unparseable'
@@ -193,20 +206,48 @@ def reconcile_files(input_dir: Path, database_path: Path) -> dict[str, int]:
 
         rows = con.execute(
             f"""
-            SELECT raw_row_id, {", ".join(CORRECTABLE_FIELDS)}
+            SELECT raw_row_id, {", ".join(CORRECTABLE_FIELDS)}, PARTY_CODE
             FROM raw_trades
             WHERE status = ''
             ORDER BY raw_row_id
             """
         ).fetchall()
         corrections = []
+
         for row in rows:
             raw_row_id = row[0]
-            for field, value in zip(CORRECTABLE_FIELDS, row[1:]):
+
+            # Preserve existing correction rules.
+            for field, value in zip(
+                CORRECTABLE_FIELDS, row[1:-1]
+            ):
                 corrected, reason = _normalize(value, field)
+
                 if reason and corrected != value:
                     corrections.append(
                         (raw_row_id, field, value, corrected, reason)
+                    )
+
+            # Record farmer identifier normalisation.
+            raw_type = row[1]
+            raw_party_code = row[-1]
+
+            txn_type, _ = _normalize(raw_type, "TYPE")
+
+            if txn_type == "PURCHASE":
+                corrected_code, farmer_note = (
+                    standardise_farmer_code(raw_party_code)
+                )
+
+                if farmer_note:
+                    corrections.append(
+                        (
+                            raw_row_id,
+                            "PARTY_CODE",
+                            raw_party_code,
+                            corrected_code,
+                            farmer_note,
+                        )
                     )
         if corrections:
             con.executemany(
@@ -226,14 +267,34 @@ def reconcile_files(input_dir: Path, database_path: Path) -> dict[str, int]:
             WHERE status = ''
             """
         )
+        # Persist approved transaction fields only.
+        # BRD R9, R11 and Annexure A.4.
         con.execute(
             """
             CREATE TABLE loaded_trades AS
-            SELECT * FROM raw_trades
+            SELECT
+                raw_row_id,
+                TXN_NO,
+                TXN_DATE,
+                TYPE,
+                PARTY_CODE,
+                VARIETY,
+                GRADE,
+                QTY,
+                UNIT,
+                RATE,
+                AMOUNT,
+                MARKET,
+                PAY_DATE,
+                REJECT_PCT,
+                TRUCK_NO,
+                filename,
+                status
+            FROM raw_trades
             WHERE status IN ('loaded', 'loaded with correction')
             """
         )
-        for field in CORRECTABLE_FIELDS:
+        for field in (*CORRECTABLE_FIELDS, "PARTY_CODE"):
             con.execute(
                 f"""
                 UPDATE loaded_trades AS t

@@ -2,7 +2,10 @@ import great_expectations as gx
 import pandas as pd
 import pandera.pandas as pa
 
-PII_FORBIDDEN_COLUMNS = {"PARTY_NAME", "MOBILE", "party_name", "mobile"}
+from pipeline.farmer_privacy import (
+    assert_no_personal_columns,
+    assert_valid_farmer_codes,
+)
 
 TRANSACTION_SCHEMA = pa.DataFrameSchema(
     {
@@ -11,7 +14,6 @@ TRANSACTION_SCHEMA = pa.DataFrameSchema(
         "txn_date": pa.Column(object, nullable=False),
         "txn_type": pa.Column(str, checks=pa.Check.isin(["PURCHASE", "SALE"]), nullable=False),
         "party_code": pa.Column(str, nullable=False),
-        "village": pa.Column(str, nullable=True),
         "collection_point": pa.Column(str, nullable=True),
         "destination_market": pa.Column(str, nullable=True),
         "variety": pa.Column(str, checks=pa.Check.isin(["LOCAL", "HYBRID"]), nullable=False),
@@ -49,10 +51,14 @@ MARKET_PRICE_SCHEMA = pa.DataFrameSchema(
 
 
 def validate_transactions(df: pd.DataFrame) -> pd.DataFrame:
-    leaked_pii = PII_FORBIDDEN_COLUMNS.intersection(df.columns)
-    if leaked_pii:
-        raise ValueError(f"SECURITY VIOLATION (Annexure A.4): PII columns present: {leaked_pii}")
 
+    # Privacy validation (BRD R9, R11 and Annexure A.4).
+    assert_no_personal_columns(df)
+
+    # Validate farmer identifiers before schema validation.
+    assert_valid_farmer_codes(df)
+
+    # Validate the transaction schema.
     validated = TRANSACTION_SCHEMA.validate(df)
 
     context = gx.get_context(mode="ephemeral")
