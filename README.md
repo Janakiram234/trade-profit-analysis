@@ -36,10 +36,18 @@ Run the dashboard after loading data with `make dashboard`.
 ## KFA row reconciliation
 
 Place `KFA_trades_*.csv` files in `data/raw/client/` and run `make reconcile`.
-This creates `data/kfa_reconciliation.duckdb` with `raw_trades`, `loaded_trades`,
-`set_aside`, and `correction_log` tables. The command prints the initial blank
-status count and reconciled counts for `loaded`, `loaded with correction`, and
-`set aside`.
+This creates `data/kfa_reconciliation.duckdb` with three persistent tables:
+
+- `loaded_trades`: Accepted transaction records
+  containing selected analytical and audit fields.
+- `set_aside`: Records requiring review, with
+  disposition reasons.
+- `correction_log`: Field-level standardisation
+  and correction records.
+
+Raw client data is processed using a temporary `raw_trades` staging table that is not persisted. Farmer names, mobile numbers, villages, and free-text remarks are excluded from persisted reconciliation tables.
+
+Use a fresh database when running the updated privacy-safe reconciliation pipeline. Previously generated databases may contain legacy personal data or outdated schemas. The command prints the initial blank status count and reconciled counts for `loaded`, `loaded with correction`, and `set aside`.
 
 The local CSVs and DuckDB contain client transaction data and are excluded from
 Git. Do not commit or publish them. Rows with amount differences are held aside

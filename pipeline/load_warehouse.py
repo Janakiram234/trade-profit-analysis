@@ -4,6 +4,11 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from pipeline.farmer_privacy import (
+    assert_no_personal_columns,
+    assert_valid_farmer_codes,
+)
+
 WAREHOUSE_SQL = Path(__file__).resolve().parents[1] / "sql" / "warehouse.sql"
 
 
@@ -19,6 +24,13 @@ def load_warehouse(clean_dir: Path, database_path: Path) -> dict[str, int]:
     txns = pd.read_parquet(txns_path)
     mkt = pd.read_parquet(mkt_path)
     recon = pd.read_parquet(recon_path)
+
+    # Enforce privacy before loading warehouse tables.
+    # BRD R9, R11 and Annexure A.4.
+    assert_no_personal_columns(txns)
+    assert_valid_farmer_codes(txns)
+    assert_no_personal_columns(mkt)
+    assert_no_personal_columns(recon)
 
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -42,13 +54,13 @@ def load_warehouse(clean_dir: Path, database_path: Path) -> dict[str, int]:
             ):
                 con.execute(f"DELETE FROM {tbl}")
 
+            # Load unique farmer codes only (BRD R9).
             con.execute(
                 """
-                INSERT INTO dim_farmers (party_code, village)
-                SELECT DISTINCT party_code, FIRST(village)
+                INSERT INTO dim_farmers (party_code)
+                SELECT DISTINCT party_code
                 FROM df_txns
                 WHERE txn_type = 'PURCHASE'
-                GROUP BY party_code
                 """
             )
             con.execute(

@@ -1,6 +1,6 @@
+-- BRD R9 and R11: Code-only farmer dimension.
 CREATE TABLE IF NOT EXISTS dim_farmers (
-    party_code VARCHAR PRIMARY KEY,
-    village VARCHAR
+    party_code VARCHAR PRIMARY KEY
 );
 
 CREATE TABLE IF NOT EXISTS dim_buyers (
