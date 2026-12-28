@@ -3,7 +3,7 @@ RAW_FILE ?= data/raw/trades.csv
 CLEAN_FILE ?= data/clean/trades.parquet
 DB_PATH ?= data/warehouse.duckdb
 
-.PHONY: demo ingest warehouse metrics pipeline dashboard reconcile test
+.PHONY: demo ingest warehouse metrics pipeline dashboard measures reconcile test
 
 demo:
 	$(MAKE) pipeline RAW_FILE=examples/trades.csv
@@ -21,6 +21,9 @@ pipeline: metrics
 
 dashboard: warehouse
 	TRADE_DB_PATH="$(DB_PATH)" uv run streamlit run dashboard/app.py
+
+measures:
+	$(PYTHON) -m pipeline.build_measure_results --database "$(DB_PATH)"
 
 reconcile:
 	$(PYTHON) -m pipeline.reconcile_statuses

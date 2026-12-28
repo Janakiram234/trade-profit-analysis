@@ -101,15 +101,40 @@ Profiling and test-loading all 6,173 rows across the 12 monthly files verified t
 
 ---
 
-## 7. Canonical Metric Definitions (`metrics/definitions.py` — R10 & R12–R18)
-1. **Daily Purchase Price vs. Kolar Benchmark (R12 & Rule 3):** Weighted average purchase `rate_per_kg` by date and grade vs. Kolar APMC `max_price_kg` (`GRADE_1`), `modal_price_kg` (`GRADE_2`), and `min_price_kg` (`GRADE_3`).
-2. **Modern Trade (`Direct-MT`) Benchmark (Client Answer #1):** Compare `Direct-MT` sale prices directly against **Kolar APMC maximum price** (`max_price_kg`).
-3. **Mixed-Grade Truck Split (Client Answer #3):** Split multi-grade truck sales proportionally by the **grade shares of that day's purchases at the same collection point**.
-4. **Average Sale Price by Buyer & Grade (R13):** `SUM(gross_amount) / SUM(qty_kg)` by `party_code` and `grade`.
-5. **Payment Delay Days (R14 & Rule 6):** `days_to_pay` for paid transactions; count and aging of `pay_date IS NULL` invoices.
-6. **Sourcing Volume & Rejection Rate % (R15 & R16):** `SUM(qty_kg)` and `SUM(rejected_qty_kg) / SUM(qty_kg) * 100` by collection point, month, and grade.
-7. **Net Margin per Kg Sold (R17, Rules 4 & 5):** `Avg Sale Price/kg - ((Avg Purchase Cost/kg - (Reject % * Sauce Recovery/kg)) / (1 - Reject %)) - Freight/kg`.
-8. **Glut Days Analysis (R18):** Purchase rates vs. Kolar modal price on the `36` days where Kolar arrivals >= 90th percentile.
+## 7. BRD Measure Inputs, Definitions & Result Tables (R10, R12–R19)
+
+The inputs below are checked against the clean Parquet schemas by
+`pipeline.build_measure_results.validate_measure_inputs` before warehouse
+loading. Transaction inputs are columns in `transactions_clean.parquet`;
+market inputs are columns in `agmarknet_clean.parquet`. Each SQL file is the
+single definition used both to materialize its DuckDB result table and to
+serve the dashboard query. `measure_result_audit` records each table's output
+row count and lists any empty columns. A build stops with a clear error if a
+result table is empty or any output column has null/blank values.
+
+| BRD ref. | Measure (one result per row) | Required clean transaction columns | Required clean market columns | Result table | SQL file |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| R12 | Average price paid per kg by transaction day and grade vs. Kolar APMC grade benchmark (Rule 3). | `txn_date`, `txn_type`, `grade`, `qty_kg`, `gross_amount` | `price_date`, `market_name`, `min_price_kg`, `modal_price_kg`, `max_price_kg` | `result_purchase_price_vs_market` | `sql/measures/r12_purchase_price_vs_market.sql` |
+| R12, §4, R19 | Average price received per kg by day, grade, and destination vs. Kolar APMC; Direct-MT uses Kolar maximum (D-01). | `txn_date`, `txn_type`, `grade`, `destination_market`, `qty_kg`, `gross_amount` | `price_date`, `market_name`, `min_price_kg`, `modal_price_kg`, `max_price_kg` | `result_sale_price_vs_market` | `sql/measures/r12_sale_price_vs_market.sql` |
+| R13 | Average sale price received per kg by buyer code and grade. | `txn_type`, `party_code`, `grade`, `qty_kg`, `gross_amount` | Not required | `result_sale_price_by_buyer_grade` | `sql/measures/r13_sale_price_by_buyer_grade.sql` |
+| R14 | Average, median, minimum, and maximum elapsed days to payment by buyer (sale) and farmer code (purchase); only rows with a recorded payment date contribute to delay statistics. | `txn_type`, `party_code`, `days_to_pay` | Not required | `result_payment_delays` | `sql/measures/r14_payment_delays.sql` |
+| R15 | Purchased volume in kg by collection point and calendar month. | `txn_type`, `txn_date`, `collection_point`, `qty_kg` | Not required | `result_sourcing_volume_by_month` | `sql/measures/r15_sourcing_volume.sql` |
+| R16 | Rejected kg and rejection percent of purchased kg by collection point, month, and grade. | `txn_type`, `txn_date`, `collection_point`, `grade`, `qty_kg`, `rejected_qty_kg` | Not required | `result_rejection_by_collection_month_grade` | `sql/measures/r16_rejection_by_collection_month_grade.sql` |
+| R17, R19 | Margin per kg sold by buyer, month, and grade; outputs both full-year and excluding-July reporting scopes (D-10). Purchase cost is net of rejected-quantity sauce recovery and destination freight. | `txn_type`, `txn_date`, `party_code`, `grade`, `qty_kg`, `gross_amount`, `good_qty_kg`, `rejected_qty_kg`, `destination_market`, `freight_cost` | Not required | `result_buyer_margin_by_month_grade` | `sql/measures/r17_margin_by_buyer_month_grade.sql` |
+| R18 | Purchase price vs. Kolar grade benchmark on top-decile Kolar arrival days. | `txn_date`, `txn_type`, `grade`, `qty_kg`, `gross_amount` | `price_date`, `market_name`, `min_price_kg`, `modal_price_kg`, `max_price_kg`, `arrivals_tonnes` | `result_glut_day_analysis` | `sql/measures/r18_glut_day_analysis.sql` |
+
+R12 and the BRD objective to compare both purchases and sales with the market
+are reported in separate result tables. Benchmark comparisons use only dates
+with an observed Kolar APMC record; absent public prices are not interpolated.
+The R19 dashboard combines the R12 buying/selling comparisons, R14 payment
+delays, and R17 buyer/month margins.
+
+The R17 recovery price is the monthly realized Hosur sale price, or zero when
+no Hosur recovery sale is recorded, consistent with the logged D-07 assumption.
+R17 uses the grade recorded on each sale row; the confirmed mixed-grade truck
+allocation still requires a collection-point association that is not present
+on sale rows in the current clean schema, so no unsupported allocation is
+fabricated.
 
 ---
 

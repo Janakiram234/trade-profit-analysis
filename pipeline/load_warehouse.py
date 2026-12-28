@@ -4,6 +4,11 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from pipeline.build_measure_results import (
+    build_measure_result_tables,
+    validate_measure_inputs,
+)
+
 WAREHOUSE_SQL = Path(__file__).resolve().parents[1] / "sql" / "warehouse.sql"
 
 
@@ -19,6 +24,7 @@ def load_warehouse(clean_dir: Path, database_path: Path) -> dict[str, int]:
     txns = pd.read_parquet(txns_path)
     mkt = pd.read_parquet(mkt_path)
     recon = pd.read_parquet(recon_path)
+    validate_measure_inputs(txns, mkt)
 
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -135,6 +141,7 @@ def load_warehouse(clean_dir: Path, database_path: Path) -> dict[str, int]:
                 """
             )
             con.execute("INSERT INTO audit_reconciliation SELECT * FROM df_recon")
+            build_measure_result_tables(con)
             con.execute("COMMIT")
         except Exception:
             con.execute("ROLLBACK")

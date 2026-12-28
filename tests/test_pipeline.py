@@ -1,7 +1,9 @@
+import duckdb
 import pandas as pd
 import pytest
 
 from metrics.calculate import calculate_metrics
+from pipeline.build_measure_results import validate_measure_inputs
 from pipeline.ingest import convert_rate_to_kg, ingest_agmarknet_files, ingest_client_files, parse_rejection
 from pipeline.load_warehouse import load_warehouse
 from pipeline.validate import validate_transactions
@@ -135,6 +137,7 @@ def test_end_to_end_reconciliation_and_metrics(tmp_path):
         "Banner\n"
         "State/UT,District,Market,Commodity Group,Commodity,Variety,Grade,Min Price,Max Price,Modal Price,Price Unit,Arrival Quantity,Arrival Unit,Arrival Date\n"
         "Karnataka,Kolar,Kolar APMC,Vegetables,Tomato,Tomato,Local,1000,2500,1800,Rs./Quintal,900.0,Metric Tonnes,10-01-2026\n"
+        "Karnataka,Kolar,Kolar APMC,Vegetables,Tomato,Tomato,Local,1000,2500,1800,Rs./Quintal,900.0,Metric Tonnes,11-01-2026\n"
     )
     (agm_dir / "agmarknet_kolar_2026-12-16.csv").write_text(agm_csv, encoding="utf-8")
 
@@ -143,12 +146,49 @@ def test_end_to_end_reconciliation_and_metrics(tmp_path):
     assert len(quar) == 1
     assert int(recon["raw_rows"].sum()) == 3
 
+    validate_measure_inputs(
+        pd.read_parquet(clean_dir / "transactions_clean.parquet"),
+        pd.DataFrame(
+            columns=[
+                "price_date",
+                "market_name",
+                "min_price_kg",
+                "modal_price_kg",
+                "max_price_kg",
+                "arrivals_tonnes",
+            ]
+        ),
+    )
+
     mkt = ingest_agmarknet_files(agm_dir, clean_dir)
-    assert len(mkt) == 1
+    assert len(mkt) == 2
     assert mkt.iloc[0]["modal_price_kg"] == 18.0
 
     counts = load_warehouse(clean_dir, db_path)
-    assert counts == {"transactions": 2, "market_prices": 1}
+    assert counts == {"transactions": 2, "market_prices": 2}
+
+    with duckdb.connect(str(db_path), read_only=True) as con:
+        audit = con.execute(
+            """
+            SELECT requirement, table_name, row_count, empty_columns
+            FROM measure_result_audit
+            ORDER BY requirement, table_name
+            """
+        ).fetchall()
+        assert len(audit) == 8
+        assert all(
+            row_count > 0 and empty_columns == "none"
+            for _, _, row_count, empty_columns in audit
+        )
+        assert con.execute(
+            "SELECT count(*) FROM result_purchase_price_vs_market"
+        ).fetchone()[0] == 1
+        assert con.execute(
+            "SELECT count(*) FROM result_sale_price_vs_market"
+        ).fetchone()[0] == 1
+        assert con.execute(
+            "SELECT count(*) FROM result_buyer_margin_by_month_grade"
+        ).fetchone()[0] == 2
 
     kpis = calculate_metrics(db_path)
     assert kpis["total_transactions"] == 2

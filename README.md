@@ -33,6 +33,13 @@ Input data must contain `trade_id`, `quantity`, `price`, and `profit`. `symbol` 
 
 Run the dashboard after loading data with `make dashboard`.
 
+The HarvestIQ pipeline materializes the BRD measure tables in the DuckDB
+warehouse and validates their row counts and populated columns. Review
+`docs/design.md` for the BRD-to-clean-input mapping, measure definitions, and
+the SQL file for each result table. To rebuild result tables from existing
+clean Parquet and a loaded warehouse, run
+`uv run python -m pipeline.build_measure_results`.
+
 ## KFA row reconciliation
 
 Place `KFA_trades_*.csv` files in `data/raw/client/` and run `make reconcile`.
