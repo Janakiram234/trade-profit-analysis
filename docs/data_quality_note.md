@@ -388,3 +388,279 @@ final HarvestIQ release.
 - docs/decision_log.md (D-11 to D-16)
 - Automated pipeline tests
 - Local Week 2 verification results
+
+
+---
+
+# Data Quality Note: Week 3 Verification
+
+**Project:** HarvestIQ Release 1.0
+
+**Prepared by:** Varshika Jothi (Data Team)
+
+**Date:** 30 December 2026
+
+**Scope:** Agmarknet Market Data Acquisition,
+Ingestion, Validation and Warehouse Integration
+
+**Status:** Technical implementation and real-data
+warehouse verification completed; open business
+decisions pending review.
+
+## 1. Objective
+
+Acquire and integrate public tomato market price
+and arrival data for Kolar and Chintamani APMC
+during the client transaction reporting period.
+
+Relevant requirements:
+
+- BRD R3: Data validation
+- BRD R6: Public market data
+- BRD R8: Market price standardisation
+- BRD R9: Warehouse data model
+- BRD R10: Canonical metrics
+- BRD R11: Farmer privacy
+- BRD R12: Purchase price benchmarking
+- Business Rule 3: Grade-based market benchmarks
+
+## 2. Source Data Profile
+
+| Metric | Result |
+| :--- | ---: |
+| Public market CSV files | 2 |
+| Raw market records | 722 |
+| Kolar APMC records | 365 |
+| Chintamani APMC records | 357 |
+| Tomato variety records | 720 |
+| Hybrid variety records | 2 |
+| Source columns | 14 |
+| Missing market-days | 8 |
+| Combined market-day coverage | 98.90% |
+
+Reporting period: 2025-12-01 to 2026-11-30.
+
+Both original source files passed SHA-256
+integrity verification.
+
+Refer to `data_source_note.md` for download
+parameters, checksums and missing dates.
+
+## 3. Ingestion Improvements
+
+Implemented in `pipeline/ingest.py`.
+
+| Control | Previous behaviour | Updated behaviour |
+| :--- | :--- | :--- |
+| Variety | Grade preferred over variety | Original variety preserved |
+| Price units | Assumed | Explicit validation |
+| Arrival units | Assumed | Explicit validation |
+| Invalid dates and prices | Silently dropped | Validation error |
+| Missing arrivals | Replaced with zero | Validation error |
+| Duplicate market keys | First row retained | Validation error |
+
+Prices are converted from Rs./Quintal to Rs./kg.
+
+Arrival quantities remain in Metric Tonnes.
+
+Duplicate records are rejected using the key:
+
+`price_date, market_name, variety`
+
+The existing warehouse schema remains unchanged.
+
+## 4. Raw-to-Clean Reconciliation
+
+| Metric | Count |
+| :--- | ---: |
+| Raw market records | 722 |
+| Clean market records | 722 |
+| Records lost | 0 |
+| Missing clean values | 0 |
+| Duplicate clean keys | 0 |
+| Record retention | 100% |
+
+All 720 Tomato and two Hybrid source records
+are preserved in the clean output.
+
+## 5. Automated Testing
+
+New test file:
+
+`tests/test_agmarknet_ingestion.py`
+
+| Test category | Passed tests |
+| :--- | ---: |
+| Price conversion | 1 |
+| Arrival preservation | 1 |
+| Variety preservation | 1 |
+| Unsupported units | 2 |
+| Missing required fields | 6 |
+| Invalid numeric values | 1 |
+| Blank variety | 1 |
+| Duplicate and conflicting keys | 2 |
+| Zero arrivals | 1 |
+| Invalid price ordering | 1 |
+| Parquet generation | 1 |
+| Total new tests | 18 |
+
+Regression results:
+
+| Test suite | Passed | Failed |
+| :--- | ---: | ---: |
+| Week 3 baseline | 72 | 0 |
+| Dedicated Agmarknet tests | 18 | 0 |
+| Complete updated suite | 90 | 0 |
+
+Complete test execution time: 12.11 seconds.
+
+Synthetic test fixtures are isolated from
+original client and public market files.
+
+## 6. Real-Data Warehouse Integration
+
+Verification database:
+
+`data/warehouse_week3.duckdb`
+
+A fresh database path was used to avoid
+overwriting existing warehouse databases.
+
+| Verification | Result |
+| :--- | ---: |
+| Client input files | 12 |
+| Public market input files | 2 |
+| Raw client transactions | 6173 |
+| Accepted client transactions | 5890 |
+| Quarantined client transactions | 283 |
+| Accepted purchase records | 4818 |
+| Accepted sale records | 1072 |
+| Warehouse market records | 722 |
+| Calendar days | 365 |
+| Warehouse tables | 8 |
+| Kolar glut days | 37 |
+
+Client ingestion reconciliation:
+
+`6173 = 5890 + 283`
+
+The existing client ingestion counts remain
+unchanged following the Agmarknet modifications.
+
+The Week 2 blocker concerning unavailable
+Agmarknet files is resolved for this verification
+environment.
+
+## 7. Warehouse Data Quality Checks
+
+| Validation | Violations |
+| :--- | ---: |
+| Nonpositive market prices | 0 |
+| Invalid price ordering | 0 |
+| Negative arrivals | 0 |
+| Duplicate market keys | 0 |
+| Missing required market values | 0 |
+
+The farmer dimension was verified against the
+real-data warehouse.
+
+`dim_farmers` contains only `party_code`,
+defined as a non-null primary key.
+
+This confirms that the code-only farmer dimension
+remains intact following market data integration.
+
+## 8. Canonical Metrics Verification
+
+The existing metrics calculation executed
+successfully against the verification warehouse.
+
+Nine canonical KPIs were generated.
+
+The existing daily purchase and Direct-MT
+benchmark query definitions aggregate Kolar
+prices by date without relying on the previous
+Local variety label.
+
+No benchmark query changes were required for
+source variety preservation.
+
+Market-level benchmark compatibility does not
+establish variety-specific comparability.
+
+### Real-Data Benchmark Execution
+
+| Analytical query | Result rows | Missing benchmarks |
+| :--- | ---: | ---: |
+| Daily purchase vs Kolar | 1076 | 0 |
+| Modern Trade vs Kolar maximum | 129 | 0 |
+
+Both benchmark queries executed successfully against
+the real-data verification warehouse.
+
+All returned purchase and Direct-MT benchmark rows
+contained corresponding Kolar market prices.
+
+Benchmark availability is verified at the market-date
+level. Variety-specific comparability and financial
+interpretation remain subject to business confirmation.
+
+
+## 9. Open Issues and Limitations
+
+| Issue | Required action |
+| :--- | :--- |
+| Eight missing Chintamani dates | Retain missing-day documentation without imputation |
+| Public and client variety mapping | Confirm business comparison rules |
+| Arrival Date used as Price Date | Confirm source date equivalence |
+| December 2026 coverage | Confirm whether extended coverage is required |
+| Public CSV versioning | Agree on source distribution strategy |
+| Client reconciliation discrepancy | Continue review under D-16 |
+| Correction status classification | Retain existing Week 2 issue for review |
+| Sale volume exceeds purchase volume | Investigate inventory, source coverage and quantity rules |
+
+The observed purchase volume is 5,560,996 kg,
+while sale volume is 9,456,015 kg.
+
+The difference of 3,895,019 kg requires
+business and data reconciliation before
+drawing inventory or profitability conclusions.
+
+The separate reconciliation pipeline was not
+revalidated as part of this Week 3 work.
+
+The new ingestion controls have been tested
+against the observed source format and selected
+synthetic invalid inputs. They do not establish
+support for every possible Agmarknet export format.
+
+## 10. Conclusion
+
+Public market data acquisition, price
+standardisation, variety preservation,
+validation and real-data warehouse loading
+have been completed for the 12-month client
+transaction reporting period.
+
+All 722 market records were retained.
+
+All 90 automated tests passed.
+
+The integrated warehouse contains 5890 accepted
+client transactions and 722 market observations.
+
+Original public market files remained unchanged.
+
+Outstanding business assumptions and existing
+client data issues remain documented for team
+review before final release.
+
+## 11. References
+
+- KolarFresh BRD v1.0
+- Public Market Data Guide
+- Client questions and answers
+- data_source_note.md
+- docs/decision_log.md
+- tests/test_agmarknet_ingestion.py
+- Local Week 3 verification results
