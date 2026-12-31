@@ -266,20 +266,62 @@ def ingest_agmarknet_files(agmarknet_dir: Path, clean_dir: Path) -> pd.DataFrame
         frames.append(df)
     raw = pd.concat(frames, ignore_index=True)
     raw = raw[raw["Market"].isin(["Kolar APMC", "Chintamani APMC"])].copy()
+    # Validate source units before converting market prices.
+    if not raw["Price Unit"].eq("Rs./Quintal").fillna(False).all():
+        raise ValueError(
+            "Unsupported Agmarknet price unit: expected Rs./Quintal"
+        )
+
+    if not raw["Arrival Unit"].eq("Metric Tonnes").fillna(False).all():
+        raise ValueError(
+            "Unsupported Agmarknet arrival unit: expected Metric Tonnes"
+        )
     for col in ("Min Price", "Max Price", "Modal Price", "Arrival Quantity"):
         raw[col] = pd.to_numeric(raw[col].astype(str).str.replace(",", "", regex=False), errors="coerce")
     raw["price_date"] = raw["Arrival Date"].apply(parse_agmarknet_date)
-    raw = raw.dropna(subset=["price_date", "Min Price", "Max Price", "Modal Price"])
+    # Reject incomplete or unparseable market records.
+    required_fields = [
+        "price_date",
+        "Variety",
+        "Min Price",
+        "Max Price",
+        "Modal Price",
+        "Arrival Quantity",
+    ]
+
+    invalid_rows = raw[required_fields].isna().any(axis=1)
+
+    if invalid_rows.any():
+        raise ValueError(
+            f"Agmarknet contains {int(invalid_rows.sum())} "
+            "incomplete or invalid market records"
+        )
+
+    if raw["Variety"].astype(str).str.strip().eq("").any():
+        raise ValueError("Agmarknet contains empty variety values")
     out = pd.DataFrame({
         "price_date": raw["price_date"].dt.date,
         "market_name": raw["Market"].astype(str).str.strip(),
-        "variety": raw["Grade"].fillna(raw["Variety"]).astype(str).str.strip(),
+        "variety": raw["Variety"].astype(str).str.strip(),
         "min_price_kg": (raw["Min Price"] / QUINTAL_KG).round(4),
         "max_price_kg": (raw["Max Price"] / QUINTAL_KG).round(4),
         "modal_price_kg": (raw["Modal Price"] / QUINTAL_KG).round(4),
-        "arrivals_tonnes": raw["Arrival Quantity"].fillna(0.0).round(2),
+        "arrivals_tonnes": raw["Arrival Quantity"].round(2),
         "source_file": raw["_source_file"],
-    }).drop_duplicates(subset=["price_date", "market_name", "variety"], keep="first")
+    })
+    # Enforce the warehouse market-price grain.
+    market_key = ["price_date", "market_name", "variety"]
+
+    duplicate_keys = out.duplicated(
+        subset=market_key,
+        keep=False,
+    )
+
+    if duplicate_keys.any():
+        raise ValueError(
+            f"Agmarknet contains {int(duplicate_keys.sum())} "
+            "rows with duplicate market-date-variety keys"
+        )
     validated = validate_market_prices(out)
     clean_dir.mkdir(parents=True, exist_ok=True)
     validated.to_parquet(clean_dir / "agmarknet_clean.parquet", index=False)
